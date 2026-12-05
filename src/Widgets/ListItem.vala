@@ -200,7 +200,7 @@ public class Notifications.ListItem : Granite.Bin {
     public void bind (Notification value) {
         notification = value;
 
-        Icon app_icon = new ThemedIcon ("io.elementary.notifications");
+        Icon app_icon = new ThemedIcon ("com.oculusdesktop.notifications");
         if (notification.app_icon.contains ("/")) {
             var file = File.new_for_uri (notification.app_icon);
             if (file.query_exists ()) {

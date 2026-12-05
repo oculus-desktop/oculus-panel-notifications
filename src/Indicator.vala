@@ -5,7 +5,7 @@
 
 public class Notifications.Indicator : Wingpanel.Indicator {
     private const string CHILD_SCHEMA_ID = "io.elementary.notifications.applications";
-    private const string CHILD_PATH = "/io/elementary/notifications/applications/%s/";
+    private const string CHILD_PATH = "/com/oculusdesktop/notifications/applications/%s/";
     private const string KEYBINDING_SCHEMA = "io.elementary.panel.keybindings";
     private const string REMEMBER_KEY = "remember";
 
@@ -72,7 +72,7 @@ public class Notifications.Indicator : Wingpanel.Indicator {
 
     public override Gtk.Widget get_display_widget () {
         if (dynamic_icon == null) {
-            dynamic_icon = new NotificationsIndicator.Symbol ("/io/elementary/wingpanel/notifications/icons/notification.svg") {
+            dynamic_icon = new NotificationsIndicator.Symbol ("/com/oculusdesktop/wingpanel/notifications/icons/notification.svg") {
                 pixel_size = 24,
                 tooltip_markup = _("Updating notifications…")
             };
