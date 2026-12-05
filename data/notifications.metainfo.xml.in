@@ -10,25 +10,25 @@
 
   <name>Notifications Indicator</name>
   <summary>See missed notifications in the panel</summary>
+  <description>
+    <p>Based on upstream work by elementary, Inc.</p>
+  </description>
   <icon type="stock">preferences-system-notifications</icon>
 
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/elementary/panel-notifications/7.1.1/data/screenshot.png</image>
+      <image>https://raw.githubusercontent.com/oculus-desktop/oculus-panel-notifications/HEAD/data/screenshot.png</image>
     </screenshot>
   </screenshots>
 
-  <url type="bugtracker">https://github.com/elementary/panel-notifications/issues</url>
-  <url type="donation">https://elementary.io/get-involved#funding</url>
-  <url type="help">https://github.com/elementary/panel-notifications/discussions/categories/q-a</url>
-  <url type="homepage">https://elementary.io/</url>
-  <url type="translate">https://l10n.elementary.io/projects/wingpanel/notifications/</url>
+  <url type="bugtracker">https://github.com/oculus-desktop/os-image/issues</url>
+  <url type="help">https://oculusdesktop.com/help</url>
+  <url type="homepage">https://oculusdesktop.com/</url>
 
-  <developer id="org.elementaryos">
-    <name>elementary, Inc.</name>
+  <developer id="com.oculusdesktop">
+    <name>Oculus Desktop Project</name>
   </developer>
-  <project_group>elementary</project_group>
-  <update_contact>contact_at_elementary.io</update_contact>
+  <project_group>Oculus Desktop</project_group>
 
   <releases>
     <release version="7.1.1" date="2024-08-21" urgency="medium">
@@ -50,7 +50,7 @@
         </ul>
       </description>
       <issues>
-        <issue url="https://github.com/elementary/panel-notifications/issues/9">Replacing a bubble gives two notification entries</issue>
+        <issue>Replacing a bubble gives two notification entries</issue>
       </issues>
     </release>
 
@@ -64,9 +64,9 @@
         </ul>
       </description>
       <issues>
-        <issue url="https://github.com/elementary/panel-notifications/issues/58">The character ' is not rendered correctly</issue>
-        <issue url="https://github.com/elementary/panel-notifications/issues/168">Indicator width changes when there are no notifications</issue>
-        <issue url="https://github.com/elementary/panel-notifications/issues/251">Update indicator animation</issue>
+        <issue>The character ' is not rendered correctly</issue>
+        <issue>Indicator width changes when there are no notifications</issue>
+        <issue>Update indicator animation</issue>
       </issues>
     </release>
 
