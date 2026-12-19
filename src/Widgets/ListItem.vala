@@ -38,7 +38,7 @@ public class Notifications.ListItem : Granite.Bin {
         set_css_name ("notification");
 
         var provider = new Gtk.CssProvider ();
-        provider.load_from_resource ("io/elementary/wingpanel/notifications/ListItem.css");
+        provider.load_from_resource ("/com/oculusdesktop/wingpanel/notifications/ListItem.css");
 
         Gtk.StyleContext.add_provider_for_display (
             Gdk.Display.get_default (),
