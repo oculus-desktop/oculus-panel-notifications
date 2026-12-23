@@ -17,6 +17,7 @@ public class Notifications.NotificationsList : Granite.Bin {
     private Gtk.Label digest_label;
     private Gtk.Revealer digest_revealer;
     private Digest digest = new Digest ();
+    private unowned Marble.AiGate ai = Marble.AiGate.get_default ();
     private Gtk.Stack stack;
 
     public NotificationsList (ListModel list_model) {
@@ -123,6 +124,15 @@ public class Notifications.NotificationsList : Granite.Bin {
 
         settings_btn.clicked.connect (show_settings);
         summarize_btn.clicked.connect (summarize);
+
+        // With AI turned off there is no sign of the digest at all
+        ai.bind_property ("available", summarize_btn, "visible", BindingFlags.SYNC_CREATE);
+        ai.notify["available"].connect (() => {
+            if (!ai.available) {
+                digest.stop ();
+                digest_revealer.reveal_child = false;
+            }
+        });
     }
 
     private void summarize () {
