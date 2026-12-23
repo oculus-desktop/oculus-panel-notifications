@@ -157,9 +157,9 @@ public class Notifications.NotificationsList : Granite.Bin {
             } catch (IOError.CANCELLED e) {
                 digest_revealer.reveal_child = false;
             } catch (Marble.ModelsError.NO_MODEL e) {
-                digest_label.label = _("There is no model on this computer yet. Install one in Settings, AI.");
+                digest_label.label = _("There is no model on this computer yet. Install one in AI Settings.");
             } catch (Error e) {
-                digest_label.label = _("The model service is not running. Open Settings, AI to check it.");
+                digest_label.label = _("The model service is not running. Open AI Settings to check it.");
             }
             summarize_btn.sensitive = list_model.get_n_items () > 0;
         });
