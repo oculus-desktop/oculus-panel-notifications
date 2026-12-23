@@ -46,19 +46,40 @@ shared_module(
     'src/Services/NotificationsMonitor.vala',
     'src/Services/Notification.vala',
     'src/Services/Session.vala',
+    'src/Services/Digest.vala',
     gresource,
     config_vala,
     dependencies: [
         dependency('glib-2.0'),
         dependency('gobject-2.0'),
+        dependency('gio-unix-2.0'),
         dependency('granite-7', version: '>=7.7.0'),
         dependency('gtk4', version: '>=4.22'),
         dependency('libadwaita-1'),
+        dependency('marble-core-1'),
         wingpanel_dep
     ],
     install: true,
     install_dir : wingpanel_indicatorsdir,
 )
+
+digest_test = executable(
+    'digest-test',
+    'tests/digest-test.vala',
+    'src/Services/Digest.vala',
+    'src/Services/Notification.vala',
+    dependencies: [
+        dependency('glib-2.0'),
+        dependency('gobject-2.0'),
+        dependency('gio-2.0'),
+        dependency('gio-unix-2.0'),
+        dependency('gdk-pixbuf-2.0'),
+        dependency('gtk4'),
+        dependency('marble-core-1'),
+    ],
+    install: false
+)
+test('digest', find_program('tests/run-digest.sh'), args: [digest_test, files('tests/echo-service.py')])
 
 gnome.post_install (glib_compile_schemas: true)
 
