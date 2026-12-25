@@ -84,14 +84,55 @@ digest_test = executable(
         dependency('marble-core-1'),
         dependency('json-glib-1.0'),
     ],
-    install: false
+    install: false,
+    build_by_default: false
 )
 test('digest', find_program('tests/run-digest.sh'), args: [
     digest_test,
     files('tests/echo-service.py'),
     files('data/notifications.gschema.xml'),
     files('tests/server.gschema.xml'),
-])
+], depends: digest_test)
+
+# The indicator and its popover. Needs a display (exits 77 without one) and a bus of its own, which it starts
+if find_program('dbus-daemon', required: false).found()
+    panel_test = executable(
+        'panel-test',
+        'tests/panel-test.vala',
+        'src/Indicator.vala',
+        'src/Widgets/NotificationsList.vala',
+        'src/Widgets/ListHeader.vala',
+        'src/Widgets/ListItem.vala',
+        'src/Widgets/SummaryView.vala',
+        'src/Widgets/Symbol.vala',
+        'src/Services/NotificationsMonitor.vala',
+        'src/Services/Notification.vala',
+        'src/Services/Session.vala',
+        'src/Services/AgentModel.vala',
+        'src/Services/Digest.vala',
+        gresource,
+        config_vala,
+        dependencies: [
+            dependency('glib-2.0'),
+            dependency('gobject-2.0'),
+            dependency('gio-unix-2.0'),
+            dependency('granite-7', version: '>=7.7.0'),
+            dependency('gtk4', version: '>=4.22'),
+            dependency('libadwaita-1'),
+            dependency('marble-core-1'),
+            dependency('json-glib-1.0'),
+            wingpanel_dep
+        ],
+        build_by_default: false
+    )
+    test('panel', find_program('tests/run-digest.sh'), args: [
+        panel_test,
+        files('tests/echo-service.py'),
+        files('data/notifications.gschema.xml'),
+        files('tests/server.gschema.xml'),
+        files('tests/keybindings.gschema.xml'),
+    ], depends: panel_test, timeout: 120)
+endif
 
 gnome.post_install (glib_compile_schemas: true)
 

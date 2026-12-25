@@ -193,8 +193,6 @@ public class Notifications.ListItem : Granite.Bin {
         unmap.connect (() => {
             Source.remove (timeout_id);
         });
-
-        bind (notification);
     }
 
     public void bind (Notification value) {
