@@ -5,7 +5,6 @@
 
 public class Notifications.Indicator : Wingpanel.Indicator {
     private const string CHILD_SCHEMA_ID = "io.elementary.notifications.applications";
-    private const string CHILD_PATH = "/com/oculusdesktop/notifications/applications/%s/";
     private const string KEYBINDING_SCHEMA = "io.elementary.panel.keybindings";
     private const string REMEMBER_KEY = "remember";
 
@@ -21,6 +20,8 @@ public class Notifications.Indicator : Wingpanel.Indicator {
     private NotificationsIndicator.Symbol? dynamic_icon = null;
     private NotificationsList nlist;
     private NotificationsMonitor monitor;
+    private Digest digest;
+    private DBusProxy? power = null;
 
     public Indicator () {
         Object (
@@ -51,6 +52,11 @@ public class Notifications.Indicator : Wingpanel.Indicator {
         sort_list_model = new Gtk.SortListModel (list_store, new Gtk.CustomSorter ((GLib.CompareDataFunc<GLib.Object>) Notification.compare)) {
             section_sorter = new Gtk.CustomSorter ((GLib.CompareDataFunc<GLib.Object>) section_compare)
         };
+
+        // Made here, not with the popover, so the summary is kept up while the panel is closed
+        digest = new Digest (sort_list_model, new Settings ("io.elementary.panel.notifications"));
+        Marble.AiGate.get_default ().bind_property ("available", digest, "available", BindingFlags.SYNC_CREATE);
+        watch_power.begin ();
 
         session = new Session ();
         var previous_session = session.get_session_notifications ();
@@ -117,7 +123,7 @@ public class Notifications.Indicator : Wingpanel.Indicator {
 
     public override Gtk.Widget? get_widget () {
         if (nlist == null) {
-            nlist = new NotificationsList (sort_list_model);
+            nlist = new NotificationsList (sort_list_model, digest);
             nlist.close_popover.connect (() => close ());
             nlist.remove_notification.connect (remove_notification);
             nlist.insert_action_group (Wingpanel.Indicator.MESSAGES, action_group);
@@ -126,9 +132,32 @@ public class Notifications.Indicator : Wingpanel.Indicator {
         return nlist;
     }
 
-    public override void opened () { }
+    public override void opened () {
+        digest.opened ();
+    }
 
-    public override void closed () { }
+    public override void closed () {
+        digest.closed ();
+    }
+
+    // Without UPower the computer counts as plugged in
+    private async void watch_power () {
+        try {
+            power = yield new DBusProxy.for_bus (
+                SYSTEM, NONE, null, "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower"
+            );
+        } catch (Error e) {
+            debug ("No power service: %s", e.message);
+            return;
+        }
+        power.g_properties_changed.connect (read_power);
+        read_power ();
+    }
+
+    private void read_power () {
+        var value = power.get_cached_property ("OnBattery");
+        digest.on_battery = value != null && value.get_boolean ();
+    }
 
     private void on_notification_received (DBusMessage message, uint32 id) {
         var notification = new Notification.from_message (message, id);
@@ -138,7 +167,9 @@ public class Notifications.Indicator : Wingpanel.Indicator {
 
         var schema = SettingsSchemaSource.get_default ().lookup (CHILD_SCHEMA_ID, true);
         if (schema != null && app_settings == null && app_id != "") {
-            app_settings = new Settings.full (schema, null, CHILD_PATH.printf (app_id));
+            // Below the server's own path, from its schema, so the server and this panel read the same choices
+            var path = notify_settings.path + "applications/%s/".printf (app_id);
+            app_settings = new Settings.full (schema, null, path);
             app_settings_cache.set (app_id, app_settings);
         }
 

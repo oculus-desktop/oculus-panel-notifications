@@ -41,6 +41,16 @@ public class Notifications.Notification : Object {
     public string sender { get; private set; }
     public string summary { get; private set; }
     public uint32 replaces_id { get; private set; }
+    // The id the server gave it; unlike server_id it is kept when the notification is closed
+    public uint32 notification_id { get; set; default = 0; }
+
+    // Hints the sender gave, kept for the summary
+    public int urgency { get; set; default = 1; } // 0 low, 1 normal, 2 critical
+    public string category { get; set; default = ""; }
+    public bool resident { get; set; default = false; }
+    public bool suppress_sound { get; set; default = false; }
+    public string sound { get; set; default = ""; } // the sound's name or file
+    public int expire_timeout { get; set; default = -1; } // ms; -1 is the server's choice, 0 never
 
     private DesktopAppInfo app_info;
 
@@ -95,6 +105,20 @@ public class Notifications.Notification : Object {
         var hints = body.get_child_value (Column.HINTS);
         replaces_id = get_uint32 (body, Column.REPLACES_ID);
         server_id = _id;
+        notification_id = _id;
+        expire_timeout = body.get_child_value (Column.EXPIRE_TIMEOUT).get_int32 ();
+
+        var urgency_hint = hints.lookup_value ("urgency", VariantType.BYTE);
+        if (urgency_hint != null) {
+            urgency = urgency_hint.get_byte ();
+        }
+        category = lookup_string (hints, "category");
+        resident = lookup_bool (hints, "resident");
+        suppress_sound = lookup_bool (hints, "suppress-sound");
+        sound = lookup_string (hints, "sound-name");
+        if (sound == "") {
+            sound = lookup_string (hints, "sound-file");
+        }
         sender = message.get_sender ();
 
         actions = body.get_child_value (Column.ACTIONS).dup_strv ();
@@ -161,6 +185,11 @@ public class Notifications.Notification : Object {
     private uint32 get_uint32 (Variant tuple, int column) {
         var child = tuple.get_child_value (column);
         return child.get_uint32 ();
+    }
+
+    private bool lookup_bool (Variant tuple, string key) {
+        var child = tuple.lookup_value (key, VariantType.BOOLEAN);
+        return child != null && child.get_boolean ();
     }
 
     private string lookup_string (Variant tuple, string key) {

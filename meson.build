@@ -42,10 +42,12 @@ shared_module(
     'src/Widgets/NotificationsList.vala',
     'src/Widgets/ListHeader.vala',
     'src/Widgets/ListItem.vala',
+    'src/Widgets/SummaryView.vala',
     'src/Widgets/Symbol.vala',
     'src/Services/NotificationsMonitor.vala',
     'src/Services/Notification.vala',
     'src/Services/Session.vala',
+    'src/Services/AgentModel.vala',
     'src/Services/Digest.vala',
     gresource,
     config_vala,
@@ -57,6 +59,7 @@ shared_module(
         dependency('gtk4', version: '>=4.22'),
         dependency('libadwaita-1'),
         dependency('marble-core-1'),
+        dependency('json-glib-1.0'),
         wingpanel_dep
     ],
     install: true,
@@ -66,8 +69,11 @@ shared_module(
 digest_test = executable(
     'digest-test',
     'tests/digest-test.vala',
+    'src/Services/AgentModel.vala',
     'src/Services/Digest.vala',
     'src/Services/Notification.vala',
+    'src/Services/Session.vala',
+    config_vala,
     dependencies: [
         dependency('glib-2.0'),
         dependency('gobject-2.0'),
@@ -76,10 +82,16 @@ digest_test = executable(
         dependency('gdk-pixbuf-2.0'),
         dependency('gtk4'),
         dependency('marble-core-1'),
+        dependency('json-glib-1.0'),
     ],
     install: false
 )
-test('digest', find_program('tests/run-digest.sh'), args: [digest_test, files('tests/echo-service.py')])
+test('digest', find_program('tests/run-digest.sh'), args: [
+    digest_test,
+    files('tests/echo-service.py'),
+    files('data/notifications.gschema.xml'),
+    files('tests/server.gschema.xml'),
+])
 
 gnome.post_install (glib_compile_schemas: true)
 

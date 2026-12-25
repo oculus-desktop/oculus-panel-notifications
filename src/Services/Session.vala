@@ -37,6 +37,15 @@ public class Notifications.Session : GLib.Object {
     private const string SUMMARY_KEY = "Summary";
     private const string UNIX_TIME_KEY = "UnixTime";
     private const string HAS_TEMP_FILE_KEY = "HasTempFile";
+    // Added later: a file from before them must still load
+    private const string ID_KEY = "ID";
+    private const string URGENCY_KEY = "Urgency";
+    private const string CATEGORY_KEY = "Category";
+    private const string RESIDENT_KEY = "Resident";
+    private const string SUPPRESS_SOUND_KEY = "SuppressSound";
+    private const string SOUND_KEY = "Sound";
+    private const string EXPIRE_TIMEOUT_KEY = "ExpireTimeout";
+    private const string BADGE_KEY = "Badge";
 
     private KeyFile key;
 
@@ -69,6 +78,31 @@ public class Notifications.Session : GLib.Object {
                     key.get_string (group, SENDER_KEY),
                     key.get_boolean (group, HAS_TEMP_FILE_KEY)
                 );
+                if (key.has_key (group, ID_KEY)) {
+                    notification.notification_id = (uint32) key.get_uint64 (group, ID_KEY);
+                }
+                if (key.has_key (group, URGENCY_KEY)) {
+                    notification.urgency = key.get_integer (group, URGENCY_KEY);
+                }
+                if (key.has_key (group, CATEGORY_KEY)) {
+                    notification.category = key.get_string (group, CATEGORY_KEY);
+                }
+                if (key.has_key (group, RESIDENT_KEY)) {
+                    notification.resident = key.get_boolean (group, RESIDENT_KEY);
+                }
+                if (key.has_key (group, SUPPRESS_SOUND_KEY)) {
+                    notification.suppress_sound = key.get_boolean (group, SUPPRESS_SOUND_KEY);
+                }
+                if (key.has_key (group, SOUND_KEY)) {
+                    notification.sound = key.get_string (group, SOUND_KEY);
+                }
+                if (key.has_key (group, EXPIRE_TIMEOUT_KEY)) {
+                    notification.expire_timeout = key.get_integer (group, EXPIRE_TIMEOUT_KEY);
+                }
+                if (key.has_key (group, BADGE_KEY)) {
+                    notification.badge_icon = new ThemedIcon (key.get_string (group, BADGE_KEY));
+                }
+
                 list.prepend (notification);
             }
         } catch (KeyFileError e) {
@@ -95,6 +129,17 @@ public class Notifications.Session : GLib.Object {
         key.set_string_list (id, ACTIONS_KEY, notification.actions);
         key.set_uint64 (id, REPLACES_ID_KEY, notification.replaces_id);
         key.set_boolean (id, HAS_TEMP_FILE_KEY, notification.has_temp_file);
+        key.set_uint64 (id, ID_KEY, notification.notification_id);
+        key.set_integer (id, URGENCY_KEY, notification.urgency);
+        key.set_string (id, CATEGORY_KEY, notification.category);
+        key.set_boolean (id, RESIDENT_KEY, notification.resident);
+        key.set_boolean (id, SUPPRESS_SOUND_KEY, notification.suppress_sound);
+        key.set_string (id, SOUND_KEY, notification.sound);
+        key.set_integer (id, EXPIRE_TIMEOUT_KEY, notification.expire_timeout);
+        var badge = notification.badge_icon as ThemedIcon;
+        if (badge != null) {
+            key.set_string (id, BADGE_KEY, badge.names[0]);
+        }
 
         if (write_file) {
             write_contents ();

@@ -11,21 +11,24 @@ public class Notifications.NotificationsList : Granite.Bin {
     public const string ACTION_PREFIX = ACTION_GROUP_PREFIX + ".";
 
     public ListModel list_model { get; construct; }
+    public Digest digest { get; construct; }
 
     private Gtk.Button clear_all_btn;
-    private Gtk.Button summarize_btn;
-    private Gtk.Label digest_label;
-    private Gtk.Revealer digest_revealer;
-    private Digest digest = new Digest ();
-    private unowned Marble.AiGate ai = Marble.AiGate.get_default ();
     private Gtk.Stack stack;
 
-    public NotificationsList (ListModel list_model) {
-        Object (list_model: list_model);
+    public NotificationsList (ListModel list_model, Digest digest) {
+        Object (list_model: list_model, digest: digest);
     }
 
     construct {
         var not_disturb_switch = new Granite.SwitchModelButton (_("Do Not Disturb"));
+
+        var summaries_switch = new Granite.SwitchModelButton (_("Notification Summaries")) {
+            tooltip_text = _("A model on this computer summarizes what is waiting. Nothing leaves this computer.")
+        };
+
+        var summary_view = new SummaryView (digest);
+        summary_view.open_notification.connect (activate_notification);
 
         var dnd_switch_separator = new Gtk.Separator (HORIZONTAL) {
             margin_top = 3
@@ -38,27 +41,6 @@ public class Notifications.NotificationsList : Granite.Bin {
         clear_all_btn = new Wingpanel.PopoverMenuItem () {
             action_name = Wingpanel.Indicator.MESSAGES + ".clear-all",
             text = _("Clear All Notifications")
-        };
-
-        summarize_btn = new Wingpanel.PopoverMenuItem () {
-            text = _("Summarize Notifications"),
-            tooltip_text = _("Asks the model on this computer for a short summary. Nothing leaves this computer.")
-        };
-
-        digest_label = new Gtk.Label ("") {
-            wrap = true,
-            max_width_chars = 40,
-            xalign = 0,
-            selectable = true,
-            margin_start = 12,
-            margin_end = 12,
-            margin_top = 6,
-            margin_bottom = 6
-        };
-        digest_label.add_css_class (Granite.STYLE_CLASS_SMALL_LABEL);
-
-        digest_revealer = new Gtk.Revealer () {
-            child = digest_label
         };
 
         var settings_btn = new Wingpanel.PopoverMenuItem () {
@@ -102,11 +84,11 @@ public class Notifications.NotificationsList : Granite.Bin {
             width_request = 360
         };
         main_box.append (not_disturb_switch);
+        main_box.append (summaries_switch);
         main_box.append (dnd_switch_separator);
-        main_box.append (digest_revealer);
+        main_box.append (summary_view);
         main_box.append (stack);
         main_box.append (clear_all_btn_separator);
-        main_box.append (summarize_btn);
         main_box.append (clear_all_btn);
         main_box.append (settings_btn);
 
@@ -116,6 +98,10 @@ public class Notifications.NotificationsList : Granite.Bin {
 
         list_view.activate.connect (on_row_activated);
 
+        digest.settings.bind ("summaries", summaries_switch, "active", DEFAULT);
+        // With AI turned off there is no sign of the summaries at all
+        digest.bind_property ("available", summaries_switch, "visible", BindingFlags.SYNC_CREATE);
+
         list_model.items_changed.connect (on_items_changed);
         on_items_changed ();
 
@@ -123,46 +109,6 @@ public class Notifications.NotificationsList : Granite.Bin {
         settings.bind ("do-not-disturb", not_disturb_switch, "active", DEFAULT);
 
         settings_btn.clicked.connect (show_settings);
-        summarize_btn.clicked.connect (summarize);
-
-        // With AI turned off there is no sign of the digest at all
-        ai.bind_property ("available", summarize_btn, "visible", BindingFlags.SYNC_CREATE);
-        ai.notify["available"].connect (() => {
-            if (!ai.available) {
-                digest.stop ();
-                digest_revealer.reveal_child = false;
-            }
-        });
-    }
-
-    private void summarize () {
-        if (digest.busy) {
-            digest.stop ();
-            return;
-        }
-
-        digest_label.label = _("Reading your notifications…");
-        digest_revealer.reveal_child = true;
-        summarize_btn.sensitive = false;
-        var first = true;
-        digest.summarize.begin (list_model, (piece) => {
-            if (first) {
-                digest_label.label = "";
-                first = false;
-            }
-            digest_label.label += piece;
-        }, (obj, res) => {
-            try {
-                digest.summarize.end (res);
-            } catch (IOError.CANCELLED e) {
-                digest_revealer.reveal_child = false;
-            } catch (Marble.ModelsError.NO_MODEL e) {
-                digest_label.label = _("There is no model on this computer yet. Install one in AI Settings.");
-            } catch (Error e) {
-                digest_label.label = _("The model service is not running. Open AI Settings to check it.");
-            }
-            summarize_btn.sensitive = list_model.get_n_items () > 0;
-        });
     }
 
     private void setup_factory (Object item) {
@@ -213,9 +159,7 @@ public class Notifications.NotificationsList : Granite.Bin {
     }
 
     private void on_items_changed () {
-        summarize_btn.sensitive = list_model.get_n_items () > 0 && !digest.busy;
         if (list_model.get_n_items () == 0) {
-            digest_revealer.reveal_child = false;
             stack.visible_child_name = "placeholder";
         } else {
             stack.visible_child_name = "list";
@@ -225,8 +169,12 @@ public class Notifications.NotificationsList : Granite.Bin {
     }
 
     private void on_row_activated (uint pos) {
-        var notification = (Notification) list_model.get_item (pos);
-        if (notification.default_action != null) {
+        activate_notification ((Notification) list_model.get_item (pos));
+    }
+
+    private void activate_notification (Notification notification) {
+        // Once the server has let go of a notification its action does nothing: open the app instead
+        if (notification.default_action != null && notification.server_id != 0) {
             activate_action (
                 ACTION_PREFIX + notification.default_action,
                 null
