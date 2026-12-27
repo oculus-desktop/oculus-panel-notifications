@@ -4,6 +4,8 @@
 */
 
 public class Notifications.Indicator : Wingpanel.Indicator {
+    public const int MAX_PER_APP = 100;
+
     private const string CHILD_SCHEMA_ID = "io.elementary.notifications.applications";
     private const string KEYBINDING_SCHEMA = "io.elementary.panel.keybindings";
     private const string REMEMBER_KEY = "remember";
@@ -196,6 +198,23 @@ public class Notifications.Indicator : Wingpanel.Indicator {
         }
 
         list_store.append (notification);
+        trim (notification.desktop_id);
+    }
+
+    // An application that sends all day would otherwise grow the list, and the file written for it, without end
+    private void trim (string app_id) {
+        Notification[] of_app = {};
+        for (uint i = 0; i < list_store.n_items; i++) {
+            var notification = (Notification) list_store.get_item (i);
+            if (notification.desktop_id == app_id) {
+                of_app += notification;
+            }
+        }
+
+        // The list is in the order they arrived
+        for (int i = 0; i < of_app.length - MAX_PER_APP; i++) {
+            remove_notification (of_app[i]);
+        }
     }
 
     private void remove_notification (Notification notification) {

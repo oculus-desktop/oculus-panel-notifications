@@ -201,6 +201,8 @@ public class Notifications.Session : GLib.Object {
 
         key = new KeyFile ();
         key.set_list_separator (';');
+        // A write on its way still holds the cleared ones, so what is kept now is written after it
+        write_again = writing;
 
         try {
             FileUtils.set_contents (session_file.get_path (), "");
@@ -218,6 +220,9 @@ public class Notifications.Session : GLib.Object {
     }
 
     private uint write_timeout_id = 0;
+    private bool writing = false;
+    private bool write_again = false;
+
     private void write_contents () {
         if (write_timeout_id > 0) {
             Source.remove (write_timeout_id);
@@ -225,13 +230,29 @@ public class Notifications.Session : GLib.Object {
 
         write_timeout_id = Timeout.add (1000, () => {
             write_timeout_id = 0;
-            try {
-                FileUtils.set_contents (session_file.get_path (), key.to_data ());
-            } catch (FileError e) {
-                warning (e.message);
+            if (writing) {
+                write_again = true;
+            } else {
+                flush.begin ();
             }
 
             return Source.REMOVE;
         });
+    }
+
+    // Replacing a file syncs it to the disk, which the panel's main loop must not wait for
+    private async void flush () {
+        writing = true;
+        do {
+            write_again = false;
+            try {
+                // Held here until written; unlike a Bytes of it, it has a buffer even when there is nothing to save
+                var data = key.to_data ();
+                yield session_file.replace_contents_async (data.data, null, false, FileCreateFlags.NONE, null, null);
+            } catch (Error e) {
+                warning (e.message);
+            }
+        } while (write_again);
+        writing = false;
     }
 }
