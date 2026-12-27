@@ -68,6 +68,9 @@ public class Notifications.Notification : Object {
         COUNT
     }
 
+    // Shown at 48 pixels: senders attach whole photographs, which take long to compress
+    private const int MAX_IMAGE_SIZE = 512;
+
     private const string X_CANONICAL_PRIVATE_KEY = "x-canonical-private-synchronous";
     private const string DESKTOP_ENTRY_KEY = "desktop-entry";
     private const string FALLBACK_DESKTOP_ID = "gala-other" + DESKTOP_ID_EXT;
@@ -163,6 +166,15 @@ public class Notifications.Notification : Object {
         // Raw image data sent within a variant
         Gdk.Pixbuf? buf = null;
         if ((buf = lookup_pixbuf (hints, "image-data")) != null || (buf = lookup_pixbuf (hints, "image_data")) != null || (buf = lookup_pixbuf (hints, "icon_data")) != null) {
+            var largest = int.max (buf.width, buf.height);
+            if (largest > MAX_IMAGE_SIZE) {
+                buf = buf.scale_simple (
+                    int.max (1, buf.width * MAX_IMAGE_SIZE / largest),
+                    int.max (1, buf.height * MAX_IMAGE_SIZE / largest),
+                    Gdk.InterpType.BILINEAR
+                );
+            }
+
             var tmpfile = store_pixbuf (buf);
             if (tmpfile != null) {
                 image_path = tmpfile;

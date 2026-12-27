@@ -64,12 +64,12 @@ public sealed class Notifications.NotificationsMonitor : Object {
         }
 
         var body = message.get_body ();
+        // Never the content: it is private, and printing an attached image costs more than handling it
         debug (
             "got message (" +
             @"$(message.get_message_type ()), " +
             @"$(message.get_interface () ?? "null"), " +
-            @"$(message.get_member () ?? "null"), " +
-            @"$(body != null ? body.print (true) : "null"))"
+            @"$(message.get_member () ?? "null"))"
         );
 
         switch (message.get_member ()) {
