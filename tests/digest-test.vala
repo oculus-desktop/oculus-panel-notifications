@@ -168,6 +168,90 @@ void test_blocks_old_file (void* fixture) {
     assert_cmpint (old.data.urgency, CompareOperator.EQ, 1);
 }
 
+// Lets the session file be written, which happens a second after the last change
+void session_written () {
+    var loop = new MainLoop ();
+    Timeout.add (1300, () => {
+        loop.quit ();
+        return Source.REMOVE;
+    });
+    loop.run ();
+}
+
+uint session_length () {
+    return new Session ().get_session_notifications ().length ();
+}
+
+// Sent in this session, so it has the id the server gave it
+Notifications.Notification sent (string title) {
+    var notification = make ("Chat", title, "b", 1000);
+    notification.server_id = 7;
+    return notification;
+}
+
+// One dismissed after a restore does not come back
+void test_session_removed_restored (void* fixture) {
+    var first = new Session ();
+    first.add_notification (sent ("Dana"));
+    session_written ();
+
+    var next = new Session ();
+    var restored = next.get_session_notifications ();
+    assert_cmpuint (restored.length (), CompareOperator.EQ, 1);
+    next.remove_notification (restored.data);
+    session_written ();
+    assert_cmpuint (session_length (), CompareOperator.EQ, 0);
+}
+
+// Nor one the server let go of first, which leaves it without a server id
+void test_session_removed_closed (void* fixture) {
+    var session = new Session ();
+    var notification = sent ("Dana");
+    session.add_notification (notification);
+    notification.server_id = 0;
+    session.remove_notification (notification);
+    session_written ();
+    assert_cmpuint (session_length (), CompareOperator.EQ, 0);
+}
+
+// A replacement in the same second has the same time and id: dismissing the old one leaves it
+void test_session_removed_replaced (void* fixture) {
+    var session = new Session ();
+    var old = sent ("10%");
+    session.add_notification (old);
+    old.server_id = 0;
+    session.add_notification (sent ("100%"));
+    session.remove_notification (old);
+    session.remove_notification (old); // the list can ask twice
+    session_written ();
+    var saved = new Session ().get_session_notifications ();
+    assert_cmpuint (saved.length (), CompareOperator.EQ, 1);
+    assert_cmpstr (saved.data.summary, CompareOperator.EQ, "100%");
+}
+
+// Cleared ones are not written back with the next one
+void test_session_cleared (void* fixture) {
+    var session = new Session ();
+    session.add_notification (sent ("Cleared"));
+    session_written ();
+    session.clear ();
+    var after = make ("Chat", "After", "b", 2000);
+    session.add_notification (after);
+    session_written ();
+    var saved = new Session ().get_session_notifications ();
+    assert_cmpuint (saved.length (), CompareOperator.EQ, 1);
+    assert_cmpstr (saved.data.summary, CompareOperator.EQ, "After");
+}
+
+// Nor by a write that was still waiting
+void test_session_cleared_before_write (void* fixture) {
+    var session = new Session ();
+    session.add_notification (sent ("Cleared"));
+    session.clear ();
+    session_written ();
+    assert_cmpuint (session_length (), CompareOperator.EQ, 0);
+}
+
 // The whole body goes, and text in it cannot start a block of its own
 void test_blocks_flattened (void* fixture) {
     int omitted;
@@ -654,6 +738,13 @@ int main (string[] args) {
     add (blocks, "cut", test_blocks_cut);
     add (blocks, "batches", test_blocks_batches);
     TestSuite.get_root ().add_suite ((owned) blocks);
+    var session = new TestSuite ("session");
+    add (session, "removed-restored", test_session_removed_restored);
+    add (session, "removed-closed", test_session_removed_closed);
+    add (session, "removed-replaced", test_session_removed_replaced);
+    add (session, "cleared", test_session_cleared);
+    add (session, "cleared-before-write", test_session_cleared_before_write);
+    TestSuite.get_root ().add_suite ((owned) session);
     var parse = new TestSuite ("parse");
     add (parse, "rows", test_parse_rows);
     add (parse, "trailing", test_parse_trailing);

@@ -43,6 +43,8 @@ public class Notifications.Notification : Object {
     public uint32 replaces_id { get; private set; }
     // The id the server gave it; unlike server_id it is kept when the notification is closed
     public uint32 notification_id { get; set; default = 0; }
+    // Its group in the session file; null when it is not saved there
+    public string? session_group { get; set; default = null; }
 
     // Hints the sender gave, kept for the summary
     public int urgency { get; set; default = 1; } // 0 low, 1 normal, 2 critical

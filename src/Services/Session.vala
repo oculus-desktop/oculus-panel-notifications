@@ -78,6 +78,7 @@ public class Notifications.Session : GLib.Object {
                     key.get_string (group, SENDER_KEY),
                     key.get_boolean (group, HAS_TEMP_FILE_KEY)
                 );
+                notification.session_group = group;
                 if (key.has_key (group, ID_KEY)) {
                     notification.notification_id = (uint32) key.get_uint64 (group, ID_KEY);
                 }
@@ -117,7 +118,18 @@ public class Notifications.Session : GLib.Object {
     }
 
     public void add_notification (Notification notification, bool write_file = true) {
-        string id = "%lld.%u".printf (notification.timestamp.to_unix (), notification.server_id);
+        // A replacement sent within the same second has the same time and server id, and needs a group of its own
+        if (notification.session_group == null) {
+            var name = "%lld.%u".printf (notification.timestamp.to_unix (), notification.server_id);
+            var group = name;
+            for (uint n = 1; key.has_group (group); n++) {
+                group = "%s.%u".printf (name, n);
+            }
+
+            notification.session_group = group;
+        }
+
+        unowned string id = notification.session_group;
         key.set_int64 (id, UNIX_TIME_KEY, notification.timestamp.to_unix ());
         key.set_string (id, APP_ICON_KEY, notification.app_icon);
         key.set_string (id, APP_NAME_KEY, notification.app_name);
@@ -157,8 +169,12 @@ public class Notifications.Session : GLib.Object {
                 }
             }
 
-            var id = "%lld.%u".printf (notification.timestamp.to_unix (), notification.server_id);
-            key.remove_group (id);
+            unowned string? group = notification.session_group;
+            if (group != null && key.has_group (group)) {
+                key.remove_group (group);
+            }
+
+            notification.session_group = null;
         } catch (KeyFileError e) {
             warning (e.message);
         }
@@ -177,6 +193,15 @@ public class Notifications.Session : GLib.Object {
     }
 
     public void clear () {
+        // Neither a waiting write nor the next one may bring the cleared ones back
+        if (write_timeout_id > 0) {
+            Source.remove (write_timeout_id);
+            write_timeout_id = 0;
+        }
+
+        key = new KeyFile ();
+        key.set_list_separator (';');
+
         try {
             FileUtils.set_contents (session_file.get_path (), "");
         } catch (FileError e) {
