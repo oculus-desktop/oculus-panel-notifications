@@ -16,6 +16,8 @@ public class Notifications.ListItem : Granite.Bin {
     private static Settings settings;
 
     private uint timeout_id;
+    private ulong dismiss_handler = 0;
+    private Adw.Carousel carousel;
     private Granite.Box action_area;
     private Gtk.Image primary_image;
     private Gtk.Image secondary_image;
@@ -144,7 +146,7 @@ public class Notifications.ListItem : Granite.Bin {
         };
         overlay.add_overlay (delete_revealer);
 
-        var carousel = new Adw.Carousel () {
+        carousel = new Adw.Carousel () {
             allow_scroll_wheel = false,
         };
         carousel.append (overlay);
@@ -289,6 +291,19 @@ public class Notifications.ListItem : Granite.Bin {
     public void unbind () {
         notification.notify.disconnect (dismiss_if_stale);
         Settings.unbind (settings, "headers");
+
+        // The row is used again for another notification: nothing of this one may stay on it
+        stop_dismissing ();
+        for (var child = action_area.get_first_child (); child != null; child = action_area.get_first_child ()) {
+            action_area.remove (child);
+        }
+        action_area.visible = false;
+        primary_image.remove_css_class (Granite.CssClass.CARD);
+        primary_image.remove_css_class (Granite.CssClass.CHECKERBOARD);
+        secondary_image.gicon = null;
+        if (carousel.n_pages > 1) {
+            carousel.scroll_to (carousel.get_nth_page (1), false); // swiped aside to dismiss it
+        }
     }
 
     private static bool get_bind_func (Value value, Variant variant, void* user_data) {
@@ -302,11 +317,9 @@ public class Notifications.ListItem : Granite.Bin {
         if (!revealer.child_revealed) {
             remove (notification);
         } else {
-            revealer.notify["child-revealed"].connect (() => {
-                if (!revealer.child_revealed) {
-                    remove (notification);
-                }
-            });
+            if (dismiss_handler == 0) {
+                dismiss_handler = revealer.notify["child-revealed"].connect (on_dismiss_revealed);
+            }
             revealer.reveal_child = false;
         }
 
@@ -315,6 +328,20 @@ public class Notifications.ListItem : Granite.Bin {
                 NotificationsList.ACTION_PREFIX + "close",
                 new Variant.array (VariantType.UINT32, { notification.server_id })
             );
+        }
+    }
+
+    private void on_dismiss_revealed () {
+        if (!revealer.child_revealed) {
+            stop_dismissing ();
+            remove (notification);
+        }
+    }
+
+    private void stop_dismissing () {
+        if (dismiss_handler != 0) {
+            revealer.disconnect (dismiss_handler);
+            dismiss_handler = 0;
         }
     }
 

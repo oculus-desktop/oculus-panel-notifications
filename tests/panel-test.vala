@@ -428,6 +428,71 @@ void test_summary (void* fixture) {
     until (() => !summary.visible, "no summary");
 }
 
+/* An application that keeps sending has its oldest dropped, from the list and from the file */
+void test_capped (void* fixture) {
+    for (var i = 0; i < Indicator.MAX_PER_APP + 3; i++) {
+        post_notification ("mail", "Message %d;".printf (i));
+    }
+    post_notification ("chat", "Another app's");
+
+    until (() => "Summary=Another app's" in session_text (), "the saved list");
+    var saved = session_text ();
+    assert_false ("Summary=Message 2\\;" in saved || "Summary=Message 2;" in saved);
+    assert_true ("Summary=Message 3" in saved);
+    assert_cmpint (saved.split ("AppName=Mail").length - 1, CompareOperator.EQ, Indicator.MAX_PER_APP);
+}
+
+/* A photograph sent along is stored no larger than it can be of use */
+void test_large_image (void* fixture) {
+    var pixels = new uint8[800 * 400 * 3];
+    var hints = new HashTable<string, Variant> (str_hash, str_equal);
+    hints["image-data"] = new Variant.tuple ({
+        new Variant.int32 (800), new Variant.int32 (400), new Variant.int32 (800 * 3), new Variant.boolean (false),
+        new Variant.int32 (8), new Variant.int32 (3),
+        new Variant.from_bytes (new VariantType ("ay"), new Bytes (pixels), true)
+    });
+    post_notification ("mail", "Holiday", "", {}, hints);
+    until (() => item_titled ("Holiday") != null, "it");
+
+    int width, height;
+    assert_nonnull (Gdk.Pixbuf.get_file_info (item_titled ("Holiday").notification.image_path, out width, out height));
+    assert_cmpint (width, CompareOperator.EQ, 512);
+    assert_cmpint (height, CompareOperator.EQ, 256);
+}
+
+/* A row used again keeps nothing of the notification it showed before */
+void test_row_reused (void* fixture) {
+    var first = new Notifications.Notification ("a", "Mail", "mail-unread", "First", "body", "", { "reply", "Reply" },
+                                  "mail.desktop", 1, 0, ":1.1", false);
+    var second = new Notifications.Notification ("b", "Mail", "mail-unread", "Second", "body", "", {},
+                                   "mail.desktop", 1, 0, ":1.1", false);
+    var headers = new HashTable<string, bool> (str_hash, str_equal);
+    headers["mail.desktop"] = true; // its group is open
+    new Settings ("io.elementary.panel.notifications").set_value ("headers", headers);
+    var item = new ListItem ();
+    var removed = 0;
+    item.remove.connect (() => removed++);
+    var frame = new Gtk.Window () { child = item, application = app };
+    item.bind (first);
+    frame.present ();
+    var revealer = (Gtk.Revealer) item.get_first_child ();
+    until (() => revealer.child_revealed, "it to open");
+    assert_nonnull (button_labelled (item, "Reply"));
+    // Being dismissed, the row is taken for another one before it has slid away
+    button_with_icon (item, "window-close-symbolic").clicked ();
+    item.unbind ();
+    item.bind (second);
+    assert_null (button_labelled (item, "Reply"));
+
+    // Sliding shut, as when its app's group is collapsed, dismisses nothing now
+    until (() => revealer.child_revealed, "it to open again");
+    revealer.reveal_child = false;
+    until (() => !revealer.child_revealed, "it to close");
+    assert_cmpint (removed, CompareOperator.EQ, 0);
+    item.unbind ();
+    frame.destroy ();
+}
+
 // A panel that starts with a saved list shows it: in a process of its own, as a panel is made once
 void test_restored () {
     if (!Test.subprocess ()) {
@@ -575,6 +640,9 @@ int main (string[] args) {
     add (suite, "collapsing", test_collapsing);
     add (suite, "do-not-disturb", test_do_not_disturb);
     add (suite, "summary", test_summary);
+    add (suite, "capped", test_capped);
+    add (suite, "large-image", test_large_image);
+    add (suite, "row-reused", test_row_reused);
     TestSuite.get_root ().add_suite ((owned) suite);
     Test.add_func ("/panel-restored", test_restored);
     var status = Test.run ();
