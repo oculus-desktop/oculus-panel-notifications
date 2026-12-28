@@ -1,0 +1,5 @@
+// The header is in a folder of its own, and the sorted search finishes like the unsorted one
+* cheader_filename="gom/gom.h"
+Repository.find_sorted_async finish_name="gom_repository_find_finish"
+// Filled in by the call: without ref, Vala hands it a copy
+Cursor.get_column.value ref

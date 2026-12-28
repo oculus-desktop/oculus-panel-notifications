@@ -43,8 +43,8 @@ public class Notifications.Notification : Object {
     public uint32 replaces_id { get; private set; }
     // The id the server gave it; unlike server_id it is kept when the notification is closed
     public uint32 notification_id { get; set; default = 0; }
-    // Its group in the session file; null when it is not saved there
-    public string? session_group { get; set; default = null; }
+    // Its row in the history; 0 when it is not saved there
+    public int64 row_id { get; set; default = 0; }
 
     // Hints the sender gave, kept for the summary
     public int urgency { get; set; default = 1; } // 0 low, 1 normal, 2 critical
@@ -54,7 +54,14 @@ public class Notifications.Notification : Object {
     public string sound { get; set; default = ""; } // the sound's name or file
     public int expire_timeout { get; set; default = -1; } // ms; -1 is the server's choice, 0 never
 
-    private DesktopAppInfo app_info;
+    private DesktopAppInfo? app_info; // looked up only when needed for one read from the history
+    private Variant? pending_image = null; // as it was sent, until write_image () has put it in a file
+
+    public bool has_pending_image { get { return pending_image != null; } }
+
+    // The row's pictures as they were read, so that scrolling back does not read them again
+    public Gdk.Texture? picture { get; set; default = null; }
+    public Gdk.Texture? file_icon { get; set; default = null; }
 
     private enum Column {
         APP_NAME = 0,
@@ -96,7 +103,6 @@ public class Notifications.Notification : Object {
         timestamp = new GLib.DateTime.from_unix_local (_unix_time);
 
         desktop_id = _desktop_id;
-        app_info = new DesktopAppInfo (desktop_id);
 
         has_temp_file = _has_temp_file;
     }
@@ -163,22 +169,12 @@ public class Notifications.Notification : Object {
             }
         }
 
-        // Raw image data sent within a variant
-        Gdk.Pixbuf? buf = null;
-        if ((buf = lookup_pixbuf (hints, "image-data")) != null || (buf = lookup_pixbuf (hints, "image_data")) != null || (buf = lookup_pixbuf (hints, "icon_data")) != null) {
-            var largest = int.max (buf.width, buf.height);
-            if (largest > MAX_IMAGE_SIZE) {
-                buf = buf.scale_simple (
-                    int.max (1, buf.width * MAX_IMAGE_SIZE / largest),
-                    int.max (1, buf.height * MAX_IMAGE_SIZE / largest),
-                    Gdk.InterpType.BILINEAR
-                );
-            }
-
-            var tmpfile = store_pixbuf (buf);
-            if (tmpfile != null) {
-                image_path = tmpfile;
-                has_temp_file = true;
+        // Raw image data sent within a variant; turning it into a file is left to write_image ()
+        foreach (unowned var hint in new string[] { "image-data", "image_data", "icon_data" }) {
+            var image = hints.lookup_value (hint, null);
+            if (image != null && image.get_type_string () == "(iiibiiay)") {
+                pending_image = image;
+                break;
             }
         }
 
@@ -216,27 +212,75 @@ public class Notifications.Notification : Object {
         return child.dup_string ();
     }
 
-    private Gdk.Pixbuf? lookup_pixbuf (Variant tuple, string key) {
-        var img = tuple.lookup_value (key, null);
+    // Tests hold a write open with this, to do things while it is going on; called on the writing thread
+    [CCode (has_target = false)]
+    public delegate void WriteHook (Notification written);
+    public static WriteHook? write_hook = null;
 
-        if (img == null || img.get_type_string () != "(iiibiiay)") {
-            return null;
+    // Shrinking and compressing a photograph takes long, so it happens on a thread of its own
+    public async void write_image () {
+        if (pending_image == null) {
+            return;
         }
+        var image = pending_image;
+        var context = MainContext.ref_thread_default ();
+        SourceFunc resume = write_image.callback;
+        string? file = null;
+        new Thread<void> ("notification-image", () => {
+            if (write_hook != null) {
+                write_hook (this);
+            }
+            var pixbuf = read_pixbuf (image);
+            if (pixbuf != null) {
+                file = store_pixbuf (pixbuf);
+            }
+            var idle = new IdleSource ();
+            idle.set_priority (Priority.DEFAULT);
+            idle.set_callback (() => resume ());
+            idle.attach (context);
+        });
+        yield;
 
+        pending_image = null;
+        if (file != null) {
+            image_path = file;
+            has_temp_file = true;
+        }
+    }
+
+    private static Gdk.Pixbuf? read_pixbuf (Variant img) {
         int width = img.get_child_value (0).get_int32 ();
         int height = img.get_child_value (1).get_int32 ();
         int rowstride = img.get_child_value (2).get_int32 ();
         bool has_alpha = img.get_child_value (3).get_boolean ();
         int bits_per_sample = img.get_child_value (4).get_int32 ();
-        unowned uint8[] raw = (uint8[]) img.get_child_value (6).get_data ();
+        var data = img.get_child_value (6);
 
-        // Build the pixbuf from the unowned buffer, and copy it to maintain our own instance.
-        Gdk.Pixbuf pixbuf = new Gdk.Pixbuf.with_unowned_data (raw, Gdk.Colorspace.RGB,
+        // What a sender claims must fit what was sent
+        int channels = has_alpha ? 4 : 3;
+        if (bits_per_sample != 8 || width <= 0 || height <= 0 || rowstride < (int64) width * channels
+            || data.n_children () < (int64) rowstride * (height - 1) + (int64) width * channels) {
+            return null;
+        }
+
+        unowned uint8[] raw = (uint8[]) data.get_data ();
+        var pixbuf = new Gdk.Pixbuf.with_unowned_data (raw, Gdk.Colorspace.RGB,
             has_alpha, bits_per_sample, width, height, rowstride, null);
+
+        var largest = int.max (width, height);
+        if (largest > MAX_IMAGE_SIZE) {
+            return pixbuf.scale_simple (
+                int.max (1, width * MAX_IMAGE_SIZE / largest),
+                int.max (1, height * MAX_IMAGE_SIZE / largest),
+                Gdk.InterpType.BILINEAR
+            );
+        }
+
+        // Copied to be independent of the message's buffer
         return pixbuf.copy ();
     }
 
-    private string? make_temp_file (string tmpl) {
+    private static string? make_temp_file (string tmpl) {
         FileIOStream iostream;
         try {
             File file = File.new_tmp (tmpl, out iostream);
@@ -247,11 +291,17 @@ public class Notifications.Notification : Object {
     }
 
     public void launch (Gdk.AppLaunchContext context) throws Error {
+        if (app_info == null) {
+            app_info = new DesktopAppInfo (desktop_id);
+        }
+        if (app_info == null) {
+            throw new IOError.NOT_FOUND ("No application %s", desktop_id);
+        }
         app_info.launch (null, context);
         server_id = 0;
     }
 
-    private string? store_pixbuf (Gdk.Pixbuf pixbuf) {
+    private static string? store_pixbuf (Gdk.Pixbuf pixbuf) {
         string? tmpfile = make_temp_file ("wingpanel-XXXXXX.png");
         if (tmpfile != null) {
             try {

@@ -375,13 +375,18 @@ public class Notifications.Digest : Object {
         var prompt = build_prompt (model.device == "npu" ? NPU_BUDGET : BUDGET, MAX_BATCHES, new DateTime.now_local ());
         var stream = rows.length == 0 && prompt.batches.length == 1;
         var answers = new StringBuilder ();
+        var shown = 0;
         foreach (unowned var batch in prompt.batches) {
             var partial = new StringBuilder ();
             var answer = yield client.ask (model, SYSTEM, batch, (piece) => {
                 partial.append (piece);
-                // With nothing to show yet, show each line as it is finished
+                // With nothing to show yet and someone looking, show each line as it is finished
+                if (!stream || !panel_open || mine.is_cancelled ()) {
+                    return;
+                }
                 var end = partial.str.last_index_of_char ('\n');
-                if (stream && end > 0 && !mine.is_cancelled ()) {
+                if (end > shown) {
+                    shown = end;
                     rows = parse (partial.str.substring (0, end), prompt.numbered);
                     changed ();
                 }
@@ -426,20 +431,25 @@ public class Notifications.Digest : Object {
         return "%d days ago".printf ((int) (minutes / (24 * 60)));
     }
 
-    private string app_settings_line (Notification n) {
+    private string app_settings_line (Notification n, HashTable<string, string> known) {
         var id = n.desktop_id.replace (Notification.DESKTOP_ID_EXT, "");
         var source = SettingsSchemaSource.get_default ();
         var schema = source != null ? source.lookup (APPS_SCHEMA, true) : null;
         if (schema == null || notify_settings == null || id == "") {
             return "";
         }
-        var app = new Settings.full (schema, null, notify_settings.path + "applications/%s/".printf (id));
-        return "app settings: bubbles %s, sounds %s\n".printf (
-            app.get_boolean ("bubbles") ? "on" : "off", app.get_boolean ("sounds") ? "on" : "off");
+        var line = known[id];
+        if (line == null) {
+            var app = new Settings.full (schema, null, notify_settings.path + "applications/%s/".printf (id));
+            line = "app settings: bubbles %s, sounds %s\n".printf (
+                app.get_boolean ("bubbles") ? "on" : "off", app.get_boolean ("sounds") ? "on" : "off");
+            known[id] = line;
+        }
+        return line;
     }
 
     // Everything the panel knows about one notification but its number and body; fields that are empty are left out
-    private void describe (Notification n, DateTime now, out string head, out string tail) {
+    private void describe (Notification n, DateTime now, HashTable<string, string> app_lines, out string head, out string tail) {
         var h = new StringBuilder ();
         h.append_printf ("app: %s", clean (n.app_name, 80));
         if (n.desktop_id != null && n.desktop_id != "") {
@@ -512,7 +522,7 @@ public class Notifications.Digest : Object {
         if (hints.length > 0) {
             t.append_printf ("hints: %s\n", string.joinv (", ", hints));
         }
-        t.append (app_settings_line (n));
+        t.append (app_settings_line (n, app_lines));
         tail = t.str;
     }
 
@@ -528,26 +538,33 @@ public class Notifications.Digest : Object {
         return text.substring (0, end);
     }
 
-    private string block (Notification n, int number, DateTime now, int room) {
-        string head, tail;
-        describe (n, now, out head, out tail);
-        var body = clean (n.message_body);
-        var start = "[%d] %s".printf (number, head);
-        var spare = room - start.length - tail.length - "body: \n\n".length;
-        if (body.length > spare) {
-            body = cut (body, spare - CUT_MARK.length) + CUT_MARK;
+    // What a notification's block is made of, worked out once; the number is added when it is packed
+    private class Block {
+        public Notification notification;
+        public uint position; // in the list, which gives the order of the numbers
+        public string head;
+        public string body;
+        public string tail;
+
+        public string write (int number, int room) {
+            var start = "[%d] %s".printf (number, head);
+            var spare = room - start.length - tail.length - "body: \n\n".length;
+            var text = body.length > spare ? cut (body, spare - CUT_MARK.length) + CUT_MARK : body;
+            return text != "" ? "%sbody: %s\n%s\n".printf (start, text, tail) : "%s%s\n".printf (start, tail);
         }
-        return body != "" ? "%sbody: %s\n%s\n".printf (start, body, tail) : "%s%s\n".printf (start, tail);
     }
 
-    private Prompt pack (GenericArray<Notification> included, int budget, DateTime now) {
+    private class Age {
+        public int64 time;
+        public uint position;
+    }
+
+    private Prompt pack (GenericArray<Block> included, int budget, string heading) {
         var prompt = new Prompt ();
-        prompt.numbered = included;
-        var dnd = notify_settings != null && notify_settings.get_boolean ("do-not-disturb");
-        var heading = "Now: %s. Do Not Disturb: %s.\n\n".printf (now.format ("%Y-%m-%d %H:%M"), dnd ? "on" : "off");
         var batch = new StringBuilder (heading);
         for (int i = 0; i < included.length; i++) {
-            var text = block (included[i], i + 1, now, budget - heading.length);
+            prompt.numbered.add (included[i].notification);
+            var text = included[i].write (i + 1, budget - heading.length);
             if (batch.len > heading.length && batch.len + text.length > budget) {
                 prompt.batches += batch.str;
                 batch = new StringBuilder (heading);
@@ -560,26 +577,56 @@ public class Notifications.Digest : Object {
         return prompt;
     }
 
+    // As many of the newest as fit, in the list's order. Only those are described, however long the list is
     private Prompt build_prompt (int budget, int max_batches, DateTime now) {
-        var included = new GenericArray<Notification> ();
-        for (uint i = 0; i < notifications.get_n_items (); i++) {
-            included.add ((Notification) notifications.get_item (i));
+        var dnd = notify_settings != null && notify_settings.get_boolean ("do-not-disturb");
+        var heading = "Now: %s. Do Not Disturb: %s.\n\n".printf (now.format ("%Y-%m-%d %H:%M"), dnd ? "on" : "off");
+        var room = budget - heading.length;
+
+        var total = notifications.get_n_items ();
+        var newest = new GenericArray<Age> ((uint) total);
+        for (uint i = 0; i < total; i++) {
+            var notification = (Notification) notifications.get_item (i);
+            newest.add (new Age () { time = notification.timestamp.to_unix (), position = i });
         }
-        var prompt = pack (included, budget, now);
-        var omitted = 0;
-        while (prompt.batches.length > max_batches) {
-            var oldest = 0;
-            for (int i = 1; i < included.length; i++) {
-                if (included[i].timestamp.compare (included[oldest].timestamp) < 0) {
-                    oldest = i;
-                }
+        newest.sort_with_data ((a, b) => {
+            if (a.time != b.time) {
+                return a.time > b.time ? -1 : 1;
             }
-            included.remove_index (oldest);
-            omitted++;
-            prompt = pack (included, budget, now);
+            return a.position > b.position ? -1 : 1;
+        });
+
+        var app_lines = new HashTable<string, string> (str_hash, str_equal);
+        var blocks = new GenericArray<Block> (); // newest first
+        int64 size = 0;
+        foreach (unowned var age_of in newest.data) {
+            var notification = (Notification) notifications.get_item (age_of.position);
+            var block = new Block () { notification = notification, position = age_of.position };
+            describe (notification, now, app_lines, out block.head, out block.tail);
+            block.body = clean (notification.message_body);
+            // Numbered 0, it is no longer than it will be
+            size += block.write (0, room).length;
+            if (size > (int64) room * max_batches && blocks.length > 0) {
+                break;
+            }
+            blocks.add (block);
         }
-        prompt.omitted = omitted;
-        return prompt;
+
+        while (true) {
+            var included = new GenericArray<Block> (blocks.length);
+            foreach (unowned var block in blocks.data) {
+                included.add (block);
+            }
+            included.sort_with_data ((a, b) => a.position < b.position ? -1 : 1);
+
+            var prompt = pack (included, budget, heading);
+            // Batches end where a block does not fit, which can leave one batch too many
+            if (prompt.batches.length <= max_batches) {
+                prompt.omitted = (int) total - included.length;
+                return prompt;
+            }
+            blocks.remove_index (blocks.length - 1);
+        }
     }
 
     // The requests' text; separate so it can be checked

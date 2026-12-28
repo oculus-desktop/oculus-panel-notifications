@@ -24,6 +24,9 @@ public class Notifications.ListItem : Granite.Bin {
     private Gtk.Label body_label;
     private Gtk.Label title_label;
     private Gtk.Revealer revealer;
+    private Gtk.Revealer delete_revealer;
+    private Gtk.Label time_label;
+    private uint binding = 0; // told apart, so that a picture read late is not put on a row used again
 
     static construct {
         try {
@@ -77,7 +80,7 @@ public class Notifications.ListItem : Granite.Bin {
         };
         title_label.add_css_class ("title");
 
-        var time_label = new Gtk.Label ("") {
+        time_label = new Gtk.Label ("") {
             margin_end = 6
         };
         time_label.add_css_class (Granite.CssClass.DIM);
@@ -94,7 +97,7 @@ public class Notifications.ListItem : Granite.Bin {
         };
         delete_button.add_css_class ("close");
 
-        var delete_revealer = new Gtk.Revealer () {
+        delete_revealer = new Gtk.Revealer () {
             child = delete_button,
             halign = START,
             valign = START,
@@ -162,67 +165,127 @@ public class Notifications.ListItem : Granite.Bin {
 
         child = revealer;
 
-        delete_button.clicked.connect (() => {
-            dismiss ();
-        });
-
-        carousel.page_changed.connect (() => {
-            if (carousel.position != 1) {
-                dismiss ();
-            }
-        });
+        // Methods, not lambdas: a lambda here would keep the row alive for ever
+        delete_button.clicked.connect (dismiss);
+        carousel.page_changed.connect (on_page_changed);
 
         var motion_controller = new Gtk.EventControllerMotion ();
-
-        motion_controller.enter.connect (() => {
-            delete_revealer.reveal_child = true;
-        });
-
-        motion_controller.leave.connect (() => {
-            delete_revealer.reveal_child = false;
-        });
-
+        motion_controller.enter.connect (show_delete);
+        motion_controller.leave.connect (hide_delete);
         revealer.add_controller (motion_controller);
 
-        map.connect (() => {
-            time_label.label = Granite.DateTime.get_relative_datetime (notification.timestamp);
-            timeout_id = Timeout.add_seconds_full (Priority.DEFAULT, 60, () => {
-                time_label.label = Granite.DateTime.get_relative_datetime (notification.timestamp);
-                return GLib.Source.CONTINUE;
-            });
-        });
+        map.connect (start_clock);
+        unmap.connect (stop_clock);
+    }
 
-        unmap.connect (() => {
+    private void on_page_changed () {
+        if (carousel.position != 1) {
+            dismiss ();
+        }
+    }
+
+    private void show_delete () {
+        delete_revealer.reveal_child = true;
+    }
+
+    private void hide_delete () {
+        delete_revealer.reveal_child = false;
+    }
+
+    private bool update_time () {
+        time_label.label = Granite.DateTime.get_relative_datetime (notification.timestamp);
+        return GLib.Source.CONTINUE;
+    }
+
+    private void start_clock () {
+        update_time ();
+        timeout_id = Timeout.add_seconds (60, update_time);
+    }
+
+    private void stop_clock () {
+        if (timeout_id != 0) {
             Source.remove (timeout_id);
+            timeout_id = 0;
+        }
+    }
+
+    // A file is looked for, read and shrunk on a thread; null when there is none or it is no picture
+    private static async Gdk.Texture? read_picture (File file, int size) {
+        var context = MainContext.ref_thread_default ();
+        SourceFunc resume = read_picture.callback;
+        Gdk.Texture? texture = null;
+        new Thread<void> ("notification-picture", () => {
+            var path = file.get_path ();
+            if (path != null && FileUtils.test (path, FileTest.IS_REGULAR)) {
+                try {
+                    int width, height;
+                    Gdk.Pixbuf.get_file_info (path, out width, out height);
+                    var pixbuf = width > size || height > size
+                        ? new Gdk.Pixbuf.from_file_at_scale (path, size, size, true)
+                        : new Gdk.Pixbuf.from_file (path);
+                    texture = Gdk.Texture.for_pixbuf (pixbuf);
+                } catch (Error e) {
+                    debug ("No picture: %s", e.message);
+                }
+            }
+            var idle = new IdleSource ();
+            idle.set_priority (Priority.DEFAULT);
+            idle.set_callback (() => resume ());
+            idle.attach (context);
         });
+        yield;
+        return texture;
+    }
+
+    // A picture sent along takes the large place, with the application's icon in the corner of it
+    private async void show_pictures (Icon app_icon, File? icon_file) {
+        var mine = binding;
+        var shown = notification;
+        if (icon_file != null && shown.file_icon == null) {
+            shown.file_icon = yield read_picture (icon_file, ICON_SIZE_PRIMARY * scale_factor);
+        }
+        if (shown.image_path != "" && shown.picture == null) {
+            shown.picture = yield read_picture (File.new_for_path (shown.image_path), ICON_SIZE_PRIMARY * scale_factor);
+        }
+        if (mine == binding) {
+            set_pictures (app_icon);
+        }
+    }
+
+    private void set_pictures (Icon app_icon) {
+        var has_picture = notification.picture != null;
+        var icon_image = has_picture ? secondary_image : primary_image;
+        if (notification.file_icon != null) {
+            icon_image.paintable = notification.file_icon;
+        } else {
+            icon_image.gicon = app_icon;
+        }
+
+        if (has_picture) {
+            primary_image.paintable = notification.picture;
+            primary_image.add_css_class (Granite.CssClass.CARD);
+            primary_image.add_css_class (Granite.CssClass.CHECKERBOARD);
+        } else if (notification.image_path == "" && notification.badge_icon != null) {
+            secondary_image.gicon = notification.badge_icon;
+        }
     }
 
     public void bind (Notification value) {
         notification = value;
+        binding++;
 
         Icon app_icon = new ThemedIcon ("com.oculusdesktop.notifications");
+        File? icon_file = null;
         if (notification.app_icon.contains ("/")) {
-            var file = File.new_for_uri (notification.app_icon);
-            if (file.query_exists ()) {
-                app_icon = new FileIcon (file);
-            }
+            icon_file = File.new_for_uri (notification.app_icon);
         } else if (notification.app_icon != "") {
             app_icon = new ThemedIcon (notification.app_icon);
         }
 
-        if (notification.image_path != null && notification.image_path != "") {
-            var file = File.new_for_path (notification.image_path);
-            if (file.query_exists ()) {
-                primary_image.gicon = new FileIcon (file);
-                primary_image.add_css_class (Granite.CssClass.CARD);
-                primary_image.add_css_class (Granite.CssClass.CHECKERBOARD);
-                secondary_image.gicon = app_icon;
-            } else {
-                primary_image.gicon = app_icon;
-            }
-        } else {
-            primary_image.gicon = app_icon;
-            secondary_image.gicon = notification.badge_icon;
+        set_pictures (app_icon);
+        if ((icon_file != null && notification.file_icon == null)
+            || (notification.image_path != "" && notification.picture == null)) {
+            show_pictures.begin (app_icon, icon_file);
         }
 
         var entry_title = notification.summary;
@@ -289,6 +352,7 @@ public class Notifications.ListItem : Granite.Bin {
     }
 
     public void unbind () {
+        binding++;
         notification.notify.disconnect (dismiss_if_stale);
         Settings.unbind (settings, "headers");
 
@@ -300,7 +364,8 @@ public class Notifications.ListItem : Granite.Bin {
         action_area.visible = false;
         primary_image.remove_css_class (Granite.CssClass.CARD);
         primary_image.remove_css_class (Granite.CssClass.CHECKERBOARD);
-        secondary_image.gicon = null;
+        primary_image.clear ();
+        secondary_image.clear ();
         if (carousel.n_pages > 1) {
             carousel.scroll_to (carousel.get_nth_page (1), false); // swiped aside to dismiss it
         }

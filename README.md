@@ -9,6 +9,7 @@ You'll need the following dependencies:
 
 * libadwaita-1-dev
 * libgdk-pixbuf-2.0-dev
+* libgom-1.0-dev (with its introspection data, from which the Vala binding is made)
 * libglib2.0-dev
 * libgranite-7-dev >= 7.7.0
 * libgtk-4-dev >= 4.22

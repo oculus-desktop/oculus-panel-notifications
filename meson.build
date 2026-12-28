@@ -24,6 +24,24 @@ gresource = gnome.compile_resources(
     source_dir: 'data'
 )
 
+# Gom, which keeps the history, ships no Vala binding: it is made here from its introspection data
+gom_dep = dependency('gom-1.0')
+gom_vapi = custom_target(
+    'gom-vapi',
+    output: 'gom-1.0.vapi',
+    command: [
+        find_program('vapigen'), '--library', 'gom-1.0', '--pkg', 'gio-2.0',
+        '--metadatadir', meson.current_source_dir() / 'vapi', '--directory', '@OUTDIR@',
+        gom_dep.get_variable('prefix') / 'share' / 'gir-1.0' / 'Gom-1.0.gir'
+    ],
+    depend_files: files('vapi/Gom-1.0.metadata')
+)
+gom = declare_dependency(
+    dependencies: gom_dep.partial_dependency(compile_args: true, link_args: true, includes: true),
+    sources: gom_vapi
+)
+add_project_arguments('--vapidir', meson.current_build_dir(), language: 'vala')
+
 wingpanel_dep = dependency('wingpanel-9')
 wingpanel_indicatorsdir = wingpanel_dep.get_variable('indicatorsdir', pkgconfig_define: ['libdir', libdir])
 
@@ -46,7 +64,8 @@ shared_module(
     'src/Widgets/Symbol.vala',
     'src/Services/NotificationsMonitor.vala',
     'src/Services/Notification.vala',
-    'src/Services/Session.vala',
+    'src/Services/Record.vala',
+    'src/Services/Store.vala',
     'src/Services/AgentModel.vala',
     'src/Services/Digest.vala',
     gresource,
@@ -60,6 +79,7 @@ shared_module(
         dependency('libadwaita-1'),
         dependency('marble-core-1'),
         dependency('json-glib-1.0'),
+        gom,
         wingpanel_dep
     ],
     install: true,
@@ -72,7 +92,6 @@ digest_test = executable(
     'src/Services/AgentModel.vala',
     'src/Services/Digest.vala',
     'src/Services/Notification.vala',
-    'src/Services/Session.vala',
     config_vala,
     dependencies: [
         dependency('glib-2.0'),
@@ -92,7 +111,30 @@ test('digest', find_program('tests/run-digest.sh'), args: [
     files('tests/echo-service.py'),
     files('data/notifications.gschema.xml'),
     files('tests/server.gschema.xml'),
-], depends: digest_test)
+], depends: digest_test, timeout: 120)
+
+store_test = executable(
+    'store-test',
+    'tests/store-test.vala',
+    'tests/Stall.vala',
+    'src/Services/Notification.vala',
+    'src/Services/Record.vala',
+    'src/Services/Store.vala',
+    config_vala,
+    dependencies: [
+        dependency('glib-2.0'),
+        dependency('gobject-2.0'),
+        dependency('gio-2.0'),
+        dependency('gio-unix-2.0'),
+        dependency('gdk-pixbuf-2.0'),
+        dependency('gtk4'),
+        dependency('json-glib-1.0'),
+        gom,
+    ],
+    vala_args: ['--pkg=posix'],
+    build_by_default: false
+)
+test('store', store_test, timeout: 120)
 
 # The indicator and its popover. Needs a display (exits 77 without one) and a bus of its own, which it starts
 if find_program('dbus-daemon', required: false).found()
@@ -107,7 +149,8 @@ if find_program('dbus-daemon', required: false).found()
         'src/Widgets/Symbol.vala',
         'src/Services/NotificationsMonitor.vala',
         'src/Services/Notification.vala',
-        'src/Services/Session.vala',
+        'src/Services/Record.vala',
+        'src/Services/Store.vala',
         'src/Services/AgentModel.vala',
         'src/Services/Digest.vala',
         gresource,
@@ -121,8 +164,10 @@ if find_program('dbus-daemon', required: false).found()
             dependency('libadwaita-1'),
             dependency('marble-core-1'),
             dependency('json-glib-1.0'),
+            gom,
             wingpanel_dep
         ],
+        vala_args: ['--pkg=posix'],
         build_by_default: false
     )
     test('panel', find_program('tests/run-digest.sh'), args: [

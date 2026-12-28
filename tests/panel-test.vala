@@ -180,14 +180,23 @@ uint32 post_notification (string app_id, string title, string body = "", string[
     return id;
 }
 
-string session_text () {
-    string text;
-    try {
-        FileUtils.get_contents (Path.build_filename (Environment.get_user_cache_dir (), ".notifications.session"), out text);
-    } catch (FileError e) {
-        return "";
+// What the next login would be shown, newest first
+string saved_titles () {
+    var store = new Store ();
+    Notifications.Notification[]? found = null;
+    store.load.begin (new Store.Cursor (), 10000, (object, result) => {
+        try {
+            found = store.load.end (result);
+        } catch (Error e) {
+            assert_no_error (e);
+        }
+    });
+    until (() => found != null, "the history");
+    var titles = new StringBuilder ();
+    foreach (unowned var notification in found) {
+        titles.append_printf ("%s;", notification.summary);
     }
-    return text;
+    return titles.str;
 }
 
 Variant setting (string key) {
@@ -219,6 +228,10 @@ void set_up (void* fixture) {
 }
 
 void tear_down (void* fixture) {
+    // Also called as a case is freed, which where only other cases ran is one that never did
+    if (popover == null) {
+        return;
+    }
     popover.activate_action (Wingpanel.Indicator.MESSAGES + ".clear-all", null);
     foreach (unowned var key in new string[] { "summaries", "headers" }) {
         new Settings ("io.elementary.panel.notifications").reset (key);
@@ -251,7 +264,7 @@ void test_received (void* fixture) {
     assert_true ("1 notification" in icon.tooltip_markup);
     assert_true ("Super + M" in icon.tooltip_markup);
     assert_true (setting ("headers").lookup_value ("mail.desktop", VariantType.BOOLEAN) != null);
-    until (() => "Summary=Invoice due" in session_text (), "the saved list");
+    until (() => "Invoice due;" in saved_titles (), "the saved list");
 
     post_notification ("chat", "Dana");
     until (() => items ().length == 2, "the second");
@@ -356,7 +369,7 @@ void test_clearing (void* fixture) {
     assert_cmpint (closes, CompareOperator.EQ, 1);
     assert_true (shows (popover, "No Notifications"));
     assert_false (menu_item ("Clear All Notifications").sensitive);
-    assert_cmpstr (session_text (), CompareOperator.EQ, "");
+    assert_cmpstr (saved_titles (), CompareOperator.EQ, "");
     assert_cmpstr (state (), CompareOperator.EQ, NotificationsIndicator.SymbolState.NORMAL);
     assert_true ("No notifications" in icon.tooltip_markup);
 }
@@ -428,18 +441,251 @@ void test_summary (void* fixture) {
     until (() => !summary.visible, "no summary");
 }
 
-/* An application that keeps sending has its oldest dropped, from the list and from the file */
+// Nothing is dropped from the history for being one of many
+int gate_freed;
+
+void note_freed (Object written) {
+    AtomicInt.set (ref gate_freed, 1);
+}
+
+// An application that sends all day keeps only its newest hundred, in the list and in the history
 void test_capped (void* fixture) {
-    for (var i = 0; i < Indicator.MAX_PER_APP + 3; i++) {
-        post_notification ("mail", "Message %d;".printf (i));
+    post_notification ("mail", "Message 0");
+    var list = (Gtk.ListView) find_all (popover, typeof (Gtk.ListView))[0];
+    until (() => list.model.get_n_items () == 1, "the first");
+    gate_freed = 0;
+    ((Object) list.model.get_item (0)).weak_ref (note_freed);
+    for (var i = 1; i < 103; i++) {
+        post_notification ("mail", "Message %d".printf (i));
     }
     post_notification ("chat", "Another app's");
+    until (() => "Another app's;" in saved_titles (), "the history");
+    until (() => "101 notifications from 2 apps" in icon.tooltip_markup, "the newest hundred");
+    var titles = ";" + saved_titles ();
+    assert_false (";Message 2;" in titles);
+    assert_true (";Message 3;" in titles);
+    assert_cmpint (titles.split (";Message ").length - 1, CompareOperator.EQ, 100);
+    until (() => AtomicInt.get (ref gate_freed) == 1, "a dropped one to be freed");
+}
 
-    until (() => "Summary=Another app's" in session_text (), "the saved list");
-    var saved = session_text ();
-    assert_false ("Summary=Message 2\\;" in saved || "Summary=Message 2;" in saved);
-    assert_true ("Summary=Message 3" in saved);
-    assert_cmpint (saved.split ("AppName=Mail").length - 1, CompareOperator.EQ, Indicator.MAX_PER_APP);
+// An application's notifications go in one change to the list, not one each
+void test_clear_app_batched (void* fixture) {
+    post_notification ("chat", "Stays");
+    for (var i = 0; i < 5; i++) {
+        post_notification ("mail", "Goes %d".printf (i));
+    }
+    var list = (Gtk.ListView) find_all (popover, typeof (Gtk.ListView))[0];
+    until (() => list.model.get_n_items () == 6, "all six");
+    var changes = 0;
+    var handler = list.model.items_changed.connect (() => changes++);
+    popover.activate_action (Wingpanel.Indicator.MESSAGES + ".clear-app", "s", "mail.desktop");
+    until (() => list.model.get_n_items () == 1, "mail to go");
+    pause_for (100);
+    list.model.disconnect (handler);
+    assert_cmpint (changes, CompareOperator.EQ, 1);
+}
+
+Notifications.Notification saved_like (string title, string image = "") {
+    return new Notifications.Notification ("x", "Mail", "mail-unread", title, "body", image, { "reply", "Reply" },
+                                           "mail.desktop", 1, 0, ":1.1", false);
+}
+
+// A row and a header that are let go of are freed
+void test_row_freed (void* fixture) {
+    var item = new ListItem ();
+    var gone = false;
+    item.weak_ref (() => gone = true);
+    var frame = new Gtk.Window () { child = item, application = app };
+    item.bind (saved_like ("Freed"));
+    frame.present ();
+    pause_for (100);
+    item.unbind ();
+    frame.child = null;
+    frame.destroy ();
+    item = null;
+    until (() => gone, "the row to be freed");
+}
+
+void test_header_freed (void* fixture) {
+    var header = new ListHeader ();
+    var gone = false;
+    header.weak_ref (() => gone = true);
+    header = null;
+    until (() => gone, "the header to be freed");
+}
+
+// The picture is read and shrunk away from the main loop
+void test_row_image (void* fixture) {
+    var path = Path.build_filename (root, "photo.png");
+    var photo = new Gdk.Pixbuf (RGB, false, 8, 512, 256);
+    photo.fill (0x336699ff);
+    try {
+        photo.save (path, "png");
+    } catch (Error e) {
+        assert_no_error (e);
+    }
+    var item = new ListItem ();
+    var frame = new Gtk.Window () { child = item, application = app };
+    item.bind (saved_like ("Photo", path));
+    var images = find_all (item, typeof (Gtk.Image));
+    Gtk.Image? picture = null;
+    foreach (unowned var image in images.data) {
+        if (((Gtk.Image) image).pixel_size == 48) {
+            picture = (Gtk.Image) image;
+        }
+    }
+    assert_false (picture.gicon is FileIcon);
+    assert_null (picture.paintable);
+    frame.present ();
+    until (() => picture.paintable is Gdk.Texture, "the picture");
+    assert_cmpint (((Gdk.Texture) picture.paintable).width, CompareOperator.LE, 96);
+    item.unbind ();
+    frame.destroy ();
+}
+
+// Arriving with a large image, a notification does not have it compressed there and then
+void test_image_not_encoded_at_once (void* fixture) {
+    var pixels = new uint8[800 * 400 * 3];
+    var hints = new VariantBuilder (new VariantType ("a{sv}"));
+    hints.add ("{sv}", "image-data", new Variant.tuple ({
+        new Variant.int32 (800), new Variant.int32 (400), new Variant.int32 (800 * 3), new Variant.boolean (false),
+        new Variant.int32 (8), new Variant.int32 (3),
+        new Variant.from_bytes (new VariantType ("ay"), new Bytes (pixels), true)
+    }));
+    var call = new DBusMessage.method_call ("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                                            "org.freedesktop.Notifications", "Notify");
+    call.set_body (new Variant ("(susss^asa{sv}i)", "Mail", 0u, "", "Holiday", "", new string[] {}, hints, -1));
+    try {
+        call.set_sender (":1.5");
+        var notification = new Notifications.Notification.from_message (call, 1);
+        assert_cmpstr (notification.image_path, CompareOperator.EQ, "");
+    } catch (Error e) {
+        assert_no_error (e);
+    }
+}
+
+bool shows_any (Gtk.Widget from, string text) {
+    var all_of_them = find_all (from, typeof (Gtk.Label)); // held while its data is walked
+    foreach (unowned var widget in all_of_them.data) {
+        if (((Gtk.Label) widget).label == text) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// With the panel closed the summary is only noted; its lines are made when it is shown
+void test_summary_closed (void* fixture) {
+    var store = new ListStore (typeof (Notifications.Notification));
+    var settings = new Settings ("io.elementary.panel.notifications");
+    settings.set_boolean ("summaries", true);
+    var digest = new Digest (store, settings);
+    digest.debounce_ms = 100;
+    var view = new SummaryView (digest);
+    digest.available = true;
+    store.append (saved_like ("Waiting"));
+    until (() => digest.rows.length > 0 && !digest.updating, "a summary");
+    assert_false (shows_any (view, "Waiting"));
+    var frame = new Gtk.Window () { child = view, application = app };
+    frame.present ();
+    until (() => shows (view, "Waiting"), "the summary to be shown");
+    frame.destroy ();
+    settings.reset ("summaries");
+    digest.available = false;
+}
+
+// One that came after a notification with a picture is not put before it while the picture is written
+void test_picture_keeps_order (void* fixture) {
+    var pixels = new uint8[2000 * 1000 * 3];
+    var hints = new HashTable<string, Variant> (str_hash, str_equal);
+    hints["image-data"] = new Variant.tuple ({
+        new Variant.int32 (2000), new Variant.int32 (1000), new Variant.int32 (2000 * 3), new Variant.boolean (false),
+        new Variant.int32 (8), new Variant.int32 (3),
+        new Variant.from_bytes (new VariantType ("ay"), new Bytes (pixels), true)
+    });
+    post_notification ("mail", "Picture", "", {}, hints);
+    post_notification ("mail", "After it");
+    until (() => items ().length == 2, "both");
+    assert_cmpstr (saved_titles (), CompareOperator.EQ, "After it;Picture;");
+}
+
+/* ---- Clearing while a picture is being written ---- */
+
+Mutex gate_mutex;
+Cond gate_cond;
+int gate_calls;
+int gate_released;
+
+// On the writing thread: the nth write waits until n have been let through
+void gate (Notifications.Notification written) {
+    written.weak_ref (note_freed);
+    gate_mutex.lock ();
+    var ticket = ++gate_calls;
+    while (gate_released < ticket) {
+        gate_cond.wait (gate_mutex);
+    }
+    gate_mutex.unlock ();
+}
+
+void let_through (int writes) {
+    gate_mutex.lock ();
+    gate_released = writes;
+    gate_cond.broadcast ();
+    gate_mutex.unlock ();
+    pause_for (300);
+}
+
+void hold_writes () {
+    gate_calls = 0;
+    gate_released = 0;
+    Notifications.Notification.write_hook = gate;
+}
+
+HashTable<string, Variant> small_picture () {
+    var pixels = new uint8[64 * 64 * 3];
+    var hints = new HashTable<string, Variant> (str_hash, str_equal);
+    hints["image-data"] = new Variant.tuple ({
+        new Variant.int32 (64), new Variant.int32 (64), new Variant.int32 (64 * 3), new Variant.boolean (false),
+        new Variant.int32 (8), new Variant.int32 (3),
+        new Variant.from_bytes (new VariantType ("ay"), new Bytes (pixels), true)
+    });
+    return hints;
+}
+
+// One that arrives after everything was cleared, while the cleared one is still being written, keeps its picture
+void test_picture_after_clear (void* fixture) {
+    hold_writes ();
+    post_notification ("mail", "Cleared", "", {}, small_picture ());
+    until (() => gate_calls == 1, "the first write");
+    popover.activate_action (Wingpanel.Indicator.MESSAGES + ".clear-all", null);
+    post_notification ("mail", "Later", "", {}, small_picture ());
+    pause_for (300);
+    let_through (1);
+    let_through (2);
+    let_through (3);
+    Notifications.Notification.write_hook = null;
+    until (() => items ().length == 1, "the later one");
+    var path = item_titled ("Later").notification.image_path;
+    assert_cmpstr (path, CompareOperator.NE, "");
+    assert_true (FileUtils.test (path, FileTest.EXISTS));
+}
+
+// What is cleared while waiting for its picture is let go of
+void test_cleared_arrivals_freed (void* fixture) {
+    foreach (unowned var action in new string[] { "clear-app", "clear-all" }) {
+        hold_writes ();
+        gate_freed = 0;
+        post_notification ("mail", "Written", "", {}, small_picture ());
+        until (() => gate_calls == 1, "the write");
+        if (action == "clear-app") {
+            popover.activate_action (Wingpanel.Indicator.MESSAGES + ".clear-app", "s", "mail.desktop");
+        } else {
+            popover.activate_action (Wingpanel.Indicator.MESSAGES + ".clear-all", null);
+        }
+        let_through (1);
+        Notifications.Notification.write_hook = null;
+        until (() => AtomicInt.get (ref gate_freed) == 1, "it to be freed");
+    }
 }
 
 /* A photograph sent along is stored no larger than it can be of use */
@@ -493,6 +739,14 @@ void test_row_reused (void* fixture) {
     frame.destroy ();
 }
 
+// The history is on disk, where the next case's panel would find it
+void forget_history () {
+    var path = Store.default_path ();
+    foreach (unowned var suffix in new string[] { "", "-wal", "-shm" }) {
+        FileUtils.unlink (path + suffix);
+    }
+}
+
 // A panel that starts with a saved list shows it: in a process of its own, as a panel is made once
 void test_restored () {
     if (!Test.subprocess ()) {
@@ -510,6 +764,67 @@ void test_restored () {
     build_panel ();
     until (() => item_titled ("From before") != null, "the saved one");
     assert_cmpuint (item_titled ("From before").notification.server_id, CompareOperator.EQ, 0);
+    forget_history ();
+}
+
+void save_long_list (int length, string[] apps) {
+    var file = new StringBuilder ();
+    for (var i = 0; i < length; i++) {
+        file.append_printf ("[%d.0]\nUnixTime=%d\nAppIcon=mail-unread\nAppName=Mail\nBody=b\nImage=\nDesktopID=%s.desktop\n"
+                            + "Sender=:1.1\nSummary=n%d\nActions=default;;\nReplacesID=0\nHasTempFile=false\n",
+                            i, i + 1, apps[i % apps.length], i);
+    }
+    try {
+        FileUtils.set_contents (Path.build_filename (Environment.get_user_cache_dir (), ".notifications.session"), file.str);
+    } catch (FileError e) {
+        assert_no_error (e);
+    }
+}
+
+// What is cleared while the list is still being read does not turn up with a later page
+void test_cleared_while_loading () {
+    if (!Test.subprocess ()) {
+        Test.trap_subprocess (null, 60 * TimeSpan.SECOND, TestSubprocessFlags.DEFAULT);
+        Test.trap_assert_passed ();
+        return;
+    }
+    save_long_list (1000, { "mail", "chat", "a", "b", "c", "d", "e", "f", "g", "h" });
+    indicator = get_indicator (Module.open (null, ModuleFlags.LAZY), Wingpanel.ServerType.SESSION);
+    icon = indicator.get_display_widget ();
+    popover = indicator.get_widget ();
+    popover.activate_action (Wingpanel.Indicator.MESSAGES + ".clear-app", "s", "mail.desktop");
+    var list = (Gtk.ListView) find_all (popover, typeof (Gtk.ListView))[0];
+    until (() => "900 notifications" in icon.tooltip_markup, "the other applications'");
+    pause_for (800); // past the time the header takes to go
+    assert_cmpuint (list.model.get_n_items (), CompareOperator.EQ, 900);
+    assert_false ("n990;" in saved_titles ());
+    forget_history ();
+}
+
+// A long saved list is added a page at a time, newest first
+void test_restored_many () {
+    if (!Test.subprocess ()) {
+        Test.trap_subprocess (null, 60 * TimeSpan.SECOND, TestSubprocessFlags.DEFAULT);
+        Test.trap_assert_passed ();
+        return;
+    }
+    // Twenty applications, none with so many that any are dropped
+    string[] apps = {};
+    for (var i = 0; i < 20; i++) {
+        apps += "app%d".printf (i);
+    }
+    save_long_list (1000, apps);
+    indicator = get_indicator (Module.open (null, ModuleFlags.LAZY), Wingpanel.ServerType.SESSION);
+    icon = indicator.get_display_widget ();
+    popover = indicator.get_widget ();
+    var list = (Gtk.ListView) find_all (popover, typeof (Gtk.ListView))[0];
+    var changes = 0;
+    list.model.items_changed.connect (() => changes++);
+    until (() => list.model.get_n_items () == 1000, "all of them");
+    assert_cmpint (changes, CompareOperator.LE, 1000 / 100);
+    assert_cmpstr (((Notifications.Notification) list.model.get_item (0)).summary, CompareOperator.EQ, "n999");
+    until (() => "1000 notifications from 20 apps" in icon.tooltip_markup, "the tooltip");
+    forget_history ();
 }
 
 /* ---- Set up once ---- */
@@ -641,10 +956,21 @@ int main (string[] args) {
     add (suite, "do-not-disturb", test_do_not_disturb);
     add (suite, "summary", test_summary);
     add (suite, "capped", test_capped);
+    add (suite, "clear-app-batched", test_clear_app_batched);
+    add (suite, "row-freed", test_row_freed);
+    add (suite, "header-freed", test_header_freed);
+    add (suite, "row-image", test_row_image);
+    add (suite, "image-not-encoded-at-once", test_image_not_encoded_at_once);
+    add (suite, "summary-closed", test_summary_closed);
     add (suite, "large-image", test_large_image);
     add (suite, "row-reused", test_row_reused);
+    add (suite, "picture-keeps-order", test_picture_keeps_order);
+    add (suite, "picture-after-clear", test_picture_after_clear);
+    add (suite, "cleared-arrivals-freed", test_cleared_arrivals_freed);
     TestSuite.get_root ().add_suite ((owned) suite);
     Test.add_func ("/panel-restored", test_restored);
+    Test.add_func ("/panel-restored-many", test_restored_many);
+    Test.add_func ("/panel-cleared-while-loading", test_cleared_while_loading);
     var status = Test.run ();
     if (window != null) {
         window.destroy ();

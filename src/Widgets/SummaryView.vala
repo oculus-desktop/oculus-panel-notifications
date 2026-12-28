@@ -11,6 +11,7 @@ public class Notifications.SummaryView : Granite.Bin {
 
     private Gtk.Box rows_box;
     private Gtk.Label note;
+    private bool dirty = false; // what is on the card is behind the digest
 
     public SummaryView (Digest digest) {
         Object (digest: digest);
@@ -49,10 +50,25 @@ public class Notifications.SummaryView : Granite.Bin {
         child = card;
 
         digest.changed.connect (update);
+        map.connect (rebuild);
         update ();
     }
 
+    // With the panel closed only whether there is anything to show is noted
     private void update () {
+        dirty = true;
+        visible = digest.active && (digest.rows.length > 0 || digest.message != "" || digest.updating);
+        if (get_mapped ()) {
+            rebuild ();
+        }
+    }
+
+    private void rebuild () {
+        if (!dirty) {
+            return;
+        }
+        dirty = false;
+
         Gtk.Widget? old;
         while ((old = rows_box.get_first_child ()) != null) {
             rows_box.remove (old);
@@ -77,8 +93,6 @@ public class Notifications.SummaryView : Granite.Bin {
         }
         note.label = string.joinv ("\n", notes);
         note.visible = notes.length > 0;
-
-        visible = digest.active && (digest.rows.length > 0 || notes.length > 0);
     }
 
     private Gtk.Widget build_row (SummaryRow row) {

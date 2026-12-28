@@ -44,7 +44,6 @@ void set_up (void* fixture) {
     foreach (unowned var file in new string[] { "requests.json", "agent.log", "agent-fails", "installed" }) {
         forget (file);
     }
-    FileUtils.unlink (Path.build_filename (Environment.get_user_cache_dir (), ".notifications.session"));
     var settings = new Settings ("io.elementary.panel.notifications");
     foreach (unowned var key in new string[] { "summaries", "summary-model", "summary-background" }) {
         settings.reset (key);
@@ -54,6 +53,10 @@ void set_up (void* fixture) {
 
 // A digest listens to the settings for as long as it lives: these stop before the next case
 void tear_down (void* fixture) {
+    // Also called as a case is freed, which in a subprocess is one that never ran
+    if (made == null) {
+        return;
+    }
     foreach (unowned var digest in made.data) {
         digest.available = false;
     }
@@ -133,125 +136,6 @@ void test_blocks_fields (void* fixture) {
     }
 }
 
-// Saved and read back with everything
-void test_blocks_saved (void* fixture) {
-    var store = full_notification ();
-    var session = new Session ();
-    session.add_notification ((Notifications.Notification) store.get_item (0));
-    var loop = new MainLoop ();
-    Timeout.add (1300, () => {
-        loop.quit ();
-        return Source.REMOVE;
-    });
-    loop.run ();
-    var saved = new Session ().get_session_notifications ();
-    assert_cmpuint (saved.length (), CompareOperator.EQ, 1);
-    assert_cmpint (saved.data.urgency, CompareOperator.EQ, 2);
-    assert_cmpstr (saved.data.category, CompareOperator.EQ, "email.arrived");
-    assert_true (saved.data.resident);
-    assert_true (saved.data.suppress_sound);
-    assert_cmpuint (saved.data.notification_id, CompareOperator.EQ, 12);
-    assert_cmpint (saved.data.expire_timeout, CompareOperator.EQ, 5000);
-}
-
-// A file from before the new keys still loads
-void test_blocks_old_file (void* fixture) {
-    try {
-        FileUtils.set_contents (Path.build_filename (Environment.get_user_cache_dir (), ".notifications.session"),
-            "[1.2]\nUnixTime=1\nAppIcon=\nAppName=Old\nBody=b\nImage=\nDesktopID=a.desktop\nSender=:1.1\nSummary=s\n"
-            + "Actions=x;\nReplacesID=0\nHasTempFile=false\n");
-    } catch (FileError e) {
-        assert_no_error (e);
-    }
-    var old = new Session ().get_session_notifications ();
-    assert_cmpuint (old.length (), CompareOperator.EQ, 1);
-    assert_cmpint (old.data.urgency, CompareOperator.EQ, 1);
-}
-
-// Lets the session file be written, which happens a second after the last change
-void session_written () {
-    var loop = new MainLoop ();
-    Timeout.add (1300, () => {
-        loop.quit ();
-        return Source.REMOVE;
-    });
-    loop.run ();
-}
-
-uint session_length () {
-    return new Session ().get_session_notifications ().length ();
-}
-
-// Sent in this session, so it has the id the server gave it
-Notifications.Notification sent (string title) {
-    var notification = make ("Chat", title, "b", 1000);
-    notification.server_id = 7;
-    return notification;
-}
-
-// One dismissed after a restore does not come back
-void test_session_removed_restored (void* fixture) {
-    var first = new Session ();
-    first.add_notification (sent ("Dana"));
-    session_written ();
-
-    var next = new Session ();
-    var restored = next.get_session_notifications ();
-    assert_cmpuint (restored.length (), CompareOperator.EQ, 1);
-    next.remove_notification (restored.data);
-    session_written ();
-    assert_cmpuint (session_length (), CompareOperator.EQ, 0);
-}
-
-// Nor one the server let go of first, which leaves it without a server id
-void test_session_removed_closed (void* fixture) {
-    var session = new Session ();
-    var notification = sent ("Dana");
-    session.add_notification (notification);
-    notification.server_id = 0;
-    session.remove_notification (notification);
-    session_written ();
-    assert_cmpuint (session_length (), CompareOperator.EQ, 0);
-}
-
-// A replacement in the same second has the same time and id: dismissing the old one leaves it
-void test_session_removed_replaced (void* fixture) {
-    var session = new Session ();
-    var old = sent ("10%");
-    session.add_notification (old);
-    old.server_id = 0;
-    session.add_notification (sent ("100%"));
-    session.remove_notification (old);
-    session.remove_notification (old); // the list can ask twice
-    session_written ();
-    var saved = new Session ().get_session_notifications ();
-    assert_cmpuint (saved.length (), CompareOperator.EQ, 1);
-    assert_cmpstr (saved.data.summary, CompareOperator.EQ, "100%");
-}
-
-// Cleared ones are not written back with the next one
-void test_session_cleared (void* fixture) {
-    var session = new Session ();
-    session.add_notification (sent ("Cleared"));
-    session_written ();
-    session.clear ();
-    var after = make ("Chat", "After", "b", 2000);
-    session.add_notification (after);
-    session_written ();
-    var saved = new Session ().get_session_notifications ();
-    assert_cmpuint (saved.length (), CompareOperator.EQ, 1);
-    assert_cmpstr (saved.data.summary, CompareOperator.EQ, "After");
-}
-
-// Nor by a write that was still waiting
-void test_session_cleared_before_write (void* fixture) {
-    var session = new Session ();
-    session.add_notification (sent ("Cleared"));
-    session.clear ();
-    session_written ();
-    assert_cmpuint (session_length (), CompareOperator.EQ, 0);
-}
-
 // The whole body goes, and text in it cannot start a block of its own
 void test_blocks_flattened (void* fixture) {
     int omitted;
@@ -298,6 +182,31 @@ void test_blocks_batches (void* fixture) {
     assert_false ("title: Title 99\n" in all);
     assert_true ("[%d] app".printf (100 - omitted) in all);
     assert_false ("[%d] app".printf (101 - omitted) in all);
+}
+
+// A long history is packed once, not again for every notification left out
+void test_blocks_many () {
+    if (!Test.subprocess ()) {
+        Test.trap_subprocess (null, 30 * TimeSpan.SECOND, TestSubprocessFlags.DEFAULT);
+        Test.trap_assert_passed ();
+        return;
+    }
+    var many = new ListStore (typeof (Notifications.Notification));
+    var now = new DateTime.now_utc ().to_unix ();
+    Object[] all = {};
+    for (int i = 0; i < 5000; i++) {
+        all += make ("App", "Title %d".printf (i), string.nfill (100, 'y'), now - i * 60);
+    }
+    many.splice (0, 0, all);
+    var timer = new Timer ();
+    int omitted;
+    var parts = batches_of (many, Digest.NPU_BUDGET, out omitted);
+    assert_true (timer.elapsed () < 1.0);
+    assert_cmpint (parts.length, CompareOperator.EQ, 4);
+    var text = string.joinv ("", parts);
+    assert_true ("title: Title 0\n" in text);
+    assert_true ("[%d] app".printf (5000 - omitted) in text);
+    assert_false ("[%d] app".printf (5001 - omitted) in text);
 }
 
 GenericArray<Notifications.Notification> two_numbered () {
@@ -380,6 +289,22 @@ async void check_burst () {
     f.store.remove (0);
     assert_cmpuint (f.digest.rows.length, CompareOperator.EQ, 3);
     assert_cmpstr (f.digest.rows[0].text, CompareOperator.EQ, "Dana");
+}
+
+// With the panel closed the answer is read once, when it is whole
+async void check_closed_stream () {
+    var f = new Watched ();
+    var partial = 0;
+    f.digest.changed.connect (() => {
+        if (f.digest.updating && f.digest.rows.length > 0) {
+            partial++;
+        }
+    });
+    f.add ("Mail", "Invoice due");
+    f.add ("Chat", "Dana");
+    yield wait (900);
+    assert_cmpuint (f.digest.rows.length, CompareOperator.EQ, 3);
+    assert_cmpint (partial, CompareOperator.EQ, 0);
 }
 
 // A change during a request queues one more, without cancelling the first
@@ -606,6 +531,15 @@ void run_burst (void* fixture) {
     loop.run ();
 }
 
+void run_closed_stream (void* fixture) {
+    var loop = new MainLoop ();
+    check_closed_stream.begin ((obj, res) => {
+        check_closed_stream.end (res);
+        loop.quit ();
+    });
+    loop.run ();
+}
+
 void run_change_during_request (void* fixture) {
     var loop = new MainLoop ();
     check_change_during_request.begin ((obj, res) => {
@@ -732,19 +666,11 @@ int main (string[] args) {
     state = Environment.get_variable ("FAKE_STATE");
     var blocks = new TestSuite ("blocks");
     add (blocks, "fields", test_blocks_fields);
-    add (blocks, "saved", test_blocks_saved);
-    add (blocks, "old-file", test_blocks_old_file);
     add (blocks, "flattened", test_blocks_flattened);
     add (blocks, "cut", test_blocks_cut);
     add (blocks, "batches", test_blocks_batches);
     TestSuite.get_root ().add_suite ((owned) blocks);
-    var session = new TestSuite ("session");
-    add (session, "removed-restored", test_session_removed_restored);
-    add (session, "removed-closed", test_session_removed_closed);
-    add (session, "removed-replaced", test_session_removed_replaced);
-    add (session, "cleared", test_session_cleared);
-    add (session, "cleared-before-write", test_session_cleared_before_write);
-    TestSuite.get_root ().add_suite ((owned) session);
+    Test.add_func ("/blocks-many", test_blocks_many);
     var parse = new TestSuite ("parse");
     add (parse, "rows", test_parse_rows);
     add (parse, "trailing", test_parse_trailing);
@@ -756,6 +682,7 @@ int main (string[] args) {
     TestSuite.get_root ().add_suite ((owned) policy);
     var controller = new TestSuite ("controller");
     add (controller, "off", run_off);
+    add (controller, "closed-stream", run_closed_stream);
     add (controller, "burst", run_burst);
     add (controller, "change-during-request", run_change_during_request);
     add (controller, "clearing", run_clearing);

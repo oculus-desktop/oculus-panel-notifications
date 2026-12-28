@@ -31,6 +31,9 @@ public class Notifications.ListHeader : Granite.Bin {
 
     private Gtk.Button clear_btn_entry;
     private Gtk.ToggleButton expander;
+    private Gtk.Image clear_btn_image;
+    private Gtk.Image state_image;
+    private Granite.HeaderLabel name_label;
 
     static construct {
         provider = new Gtk.CssProvider ();
@@ -46,16 +49,16 @@ public class Notifications.ListHeader : Granite.Bin {
     }
 
     construct {
-        var image = new Gtk.Image.from_icon_name ("pan-end-symbolic");
+        state_image = new Gtk.Image.from_icon_name ("pan-end-symbolic");
 
-        var label = new Granite.HeaderLabel (app_name) {
+        name_label = new Granite.HeaderLabel (app_name) {
             hexpand = true,
             size = H3
         };
 
         var expander_content = new Granite.Box (HORIZONTAL, HALF);
-        expander_content.append (label);
-        expander_content.append (image);
+        expander_content.append (name_label);
+        expander_content.append (state_image);
 
         expander = new Gtk.ToggleButton () {
             child = expander_content,
@@ -65,7 +68,7 @@ public class Notifications.ListHeader : Granite.Bin {
         expander.add_css_class ("image-button");
         expander.add_css_class ("expander");
 
-        var clear_btn_image = new Gtk.Image.from_icon_name ("edit-clear-all-symbolic");
+        clear_btn_image = new Gtk.Image.from_icon_name ("edit-clear-all-symbolic");
         clear_btn_image.add_css_class ("sweep-animation");
 
         clear_btn_entry = new Gtk.Button () {
@@ -83,27 +86,30 @@ public class Notifications.ListHeader : Granite.Bin {
         margin_top = 6;
         child = box;
 
-        bind_property ("app-name", label, "label");
-        bind_property ("app-name", clear_btn_entry, "tooltip-text", DEFAULT,
-           (binding, _app_name, ref _tooltip_text) => {
-               _tooltip_text = _("Clear all %s notifications").printf ((string) _app_name);
-               return true;
-           },
-           () => { return false; }
-       );
+        // Methods, not lambdas: a lambda here would keep the header alive for ever
+        expander.toggled.connect (save_expanded);
+        clear_btn_entry.clicked.connect (sweep);
 
-        expander.toggled.connect (() => {
-            headers[app_id] = expander.active;
-            settings.set_value ("headers", headers);
-        });
+        expander.notify["active"].connect (show_state);
+        notify["app-name"].connect (show_name);
+        show_state ();
+    }
 
-        clear_btn_entry.clicked.connect (() => {
-            clear_btn_image.add_css_class ("active");
-        });
+    private void show_name () {
+        name_label.label = app_name;
+        clear_btn_entry.tooltip_text = _("Clear all %s notifications").printf (app_name);
+    }
 
-        expander.bind_property ("active", image, "tooltip-text", SYNC_CREATE, (binding, srcval, ref targetval) => {
-            targetval = (bool) srcval ? _("Show less") : _("Show more");
-            return true;
-        });
+    private void show_state () {
+        state_image.tooltip_text = expander.active ? _("Show less") : _("Show more");
+    }
+
+    private void save_expanded () {
+        headers[app_id] = expander.active;
+        settings.set_value ("headers", headers);
+    }
+
+    private void sweep () {
+        clear_btn_image.add_css_class ("active");
     }
 }
